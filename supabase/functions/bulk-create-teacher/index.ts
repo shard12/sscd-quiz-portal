@@ -28,7 +28,7 @@ serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  console.log(`[bulk-create-teacher:${requestId}] Entered function`, {
+  console.log(`[bulk-create-teacher:${requestId}] Request received`, {
     method: req.method,
     hasAuthorization: Boolean(req.headers.get("Authorization")),
     hasApiKey: Boolean(req.headers.get("apikey")),
@@ -53,6 +53,7 @@ serve(async (req) => {
       return json({ ok: false, stage: "config", error: "Edge Function environment secrets are missing." }, 500);
     }
 
+    // Step 1: Extract & verify caller JWT
     const authHeader = req.headers.get("Authorization") ?? "";
     const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!bearerMatch) {
@@ -61,14 +62,14 @@ serve(async (req) => {
     }
     const token = bearerMatch[1].trim();
 
-    const anonClient = createClient(supabaseUrl, supabaseAnonKey, {
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
       global: { headers: { Authorization: `Bearer ${token}` } },
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const { data: callerData, error: callerErr } = await anonClient.auth.getUser(token);
+    const { data: callerData, error: callerErr } = await userClient.auth.getUser(token);
     if (callerErr || !callerData?.user) {
-      console.warn(`[bulk-create-teacher:${requestId}] auth.getUser failed`, {
+      console.warn(`[bulk-create-teacher:${requestId}] JWT verification failed`, {
         code: callerErr?.code ?? null,
         message: callerErr?.message ?? "No user returned",
       });
@@ -80,61 +81,40 @@ serve(async (req) => {
     }
 
     const callerId = callerData.user.id;
-    console.log(`[bulk-create-teacher:${requestId}] JWT verified for user`, {
+    console.log(`[bulk-create-teacher:${requestId}] JWT verified`, {
       userIdPrefix: callerId.slice(0, 8),
     });
 
-    const serviceClient = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    // Step 2: Verify active admin role using existing SECURITY DEFINER RPC public.is_admin()
+    // (No direct SELECT on public.profiles required for admin verification)
+    const { data: isAdmin, error: adminErr } = await userClient.rpc("is_admin");
 
-    const { data: callerProfile, error: profErr } = await serviceClient
-      .from("profiles")
-      .select("role, is_active, full_name")
-      .eq("id", callerId)
-      .maybeSingle();
-
-    if (profErr) {
-      console.error(`[bulk-create-teacher:${requestId}] profiles lookup error`, {
-        code: profErr.code ?? null,
-        message: profErr.message,
+    if (adminErr) {
+      console.error(`[bulk-create-teacher:${requestId}] admin_verify RPC failed`, {
+        code: adminErr.code ?? null,
+        message: adminErr.message,
       });
       return json({
         ok: false,
-        stage: "profile_lookup",
-        code: profErr.code ?? "DB_ERROR",
-        error: `Database error while checking admin profile: ${profErr.message}`,
+        stage: "admin_verify",
+        code: adminErr.code ?? "RPC_ERROR",
+        error: `Unable to verify administrator privileges via is_admin(): ${adminErr.message}`,
       }, 403);
     }
 
-    if (!callerProfile) {
-      console.warn(`[bulk-create-teacher:${requestId}] No profile row for authenticated user`, {
-        userIdPrefix: callerId.slice(0, 8),
-      });
-      return json({
-        ok: false,
-        stage: "profile_missing",
-        error: "Forbidden: No matching profile found in public.profiles for this authenticated account.",
-      }, 403);
-    }
-
-    const normalizedRole = String(callerProfile.role ?? "").trim().toLowerCase();
-    const isAdminActive = normalizedRole === "admin" && callerProfile.is_active === true;
-
-    console.log(`[bulk-create-teacher:${requestId}] Profile authorization check`, {
-      role: normalizedRole,
-      is_active: callerProfile.is_active,
-      allowed: isAdminActive,
+    console.log(`[bulk-create-teacher:${requestId}] admin_verify result`, {
+      isAdmin: Boolean(isAdmin),
     });
 
-    if (!isAdminActive) {
+    if (isAdmin !== true) {
       return json({
         ok: false,
-        stage: "role_check",
-        error: `Forbidden: Active administrator privileges required (role="${normalizedRole || "none"}", is_active=${String(callerProfile.is_active)}).`,
+        stage: "admin_verify",
+        error: "Forbidden: Active administrator privileges required.",
       }, 403);
     }
 
+    // Step 3: Validate request payload
     const body = await req.json();
     const fullName = String(body.full_name ?? "").trim();
     const employeeId = String(body.employee_id ?? "").trim().toUpperCase();
@@ -150,25 +130,31 @@ serve(async (req) => {
       return json({ ok: false, stage: "validation", error: "Initial password must be at least 6 characters." }, 400);
     }
 
-    // Prevent duplicate Employee IDs (case-insensitive)
-    const { data: existing, error: dupErr } = await serviceClient
+    // Step 4: Only AFTER successful admin verification, create service-role client
+    const serviceClient = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    // Prevent duplicate Employee IDs (case-insensitive) via verified admin client
+    const { data: existing, error: dupErr } = await userClient
       .from("profiles")
       .select("id, employee_id")
       .ilike("employee_id", employeeId)
       .maybeSingle();
 
     if (dupErr) {
-      console.error(`[bulk-create-teacher:${requestId}] duplicate check error`, {
+      console.error(`[bulk-create-teacher:${requestId}] duplicate_check failed`, {
         code: dupErr.code ?? null,
         message: dupErr.message,
       });
-      return json({ ok: false, stage: "duplicate_check", error: dupErr.message }, 400);
+      return json({ ok: false, stage: "duplicate_check", code: dupErr.code ?? "DB_ERROR", error: dupErr.message }, 400);
     }
 
     if (existing) {
       return json({ ok: false, stage: "duplicate", error: `Duplicate Employee ID: "${employeeId}" is already registered.` }, 409);
     }
 
+    // Step 5: Create Supabase Auth user with privileged service-role client
     const internalEmail = employeeIdToInternalEmail(employeeId);
 
     const { data: created, error: createErr } = await serviceClient.auth.admin.createUser({
@@ -179,13 +165,18 @@ serve(async (req) => {
     });
 
     if (createErr || !created?.user) {
-      console.error(`[bulk-create-teacher:${requestId}] auth.admin.createUser failed`, {
+      console.error(`[bulk-create-teacher:${requestId}] create_auth_user failed`, {
         code: createErr?.code ?? null,
         message: createErr?.message ?? "No user returned",
       });
-      return json({ ok: false, stage: "create_auth_user", error: createErr?.message ?? "Failed to create auth user." }, 400);
+      return json({
+        ok: false,
+        stage: "create_auth_user",
+        error: createErr?.message ?? "Failed to create auth user.",
+      }, 400);
     }
 
+    // Step 6: Insert profile row (using service-role client, with rollback on failure)
     const { error: insertErr } = await serviceClient.from("profiles").insert({
       id: created.user.id,
       email: internalEmail,
@@ -197,23 +188,35 @@ serve(async (req) => {
     });
 
     if (insertErr) {
-      console.error(`[bulk-create-teacher:${requestId}] profile insert failed; rolling back auth user`, {
+      console.error(`[bulk-create-teacher:${requestId}] insert_profile failed; rolling back auth user`, {
         code: insertErr.code ?? null,
         message: insertErr.message,
       });
       await serviceClient.auth.admin.deleteUser(created.user.id);
-      return json({ ok: false, stage: "insert_profile", error: insertErr.message }, 400);
+      return json({
+        ok: false,
+        stage: "insert_profile",
+        code: insertErr.code ?? "DB_ERROR",
+        error: `Failed to insert profile row: ${insertErr.message}`,
+      }, 400);
     }
 
-    await serviceClient.from("audit_logs").insert({
+    // Step 7: Write audit log (non-blocking)
+    const { error: auditErr } = await serviceClient.from("audit_logs").insert({
       actor_id: callerId,
-      actor_name: callerProfile.full_name ?? "Admin",
+      actor_name: "Admin",
       actor_role: "admin",
       action: "STAFF_ACCOUNT_CREATED",
       entity_type: "profile",
       entity_id: created.user.id,
       details: { full_name: fullName, employee_id: employeeId, role, is_active: isActive },
     });
+    if (auditErr) {
+      console.warn(`[bulk-create-teacher:${requestId}] audit_log insert warning`, {
+        code: auditErr.code ?? null,
+        message: auditErr.message,
+      });
+    }
 
     console.log(`[bulk-create-teacher:${requestId}] Staff account created successfully`, {
       employee_id: employeeId,
