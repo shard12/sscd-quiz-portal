@@ -36,18 +36,16 @@ BEGIN
     RETURN jsonb_build_object('ok', FALSE, 'error', 'Student registration is currently ' || v_student.registration_status || '. Contact your coordinator.');
   END IF;
 
-  IF p_class_id IS NOT NULL AND v_student.class_id <> p_class_id THEN
+  IF p_class_id IS NULL OR v_student.class_id <> p_class_id THEN
     RETURN jsonb_build_object('ok', FALSE, 'error', 'Selected class does not match student roster record.');
   END IF;
 
-  IF p_section_id IS NOT NULL AND v_student.section_id <> p_section_id THEN
+  IF p_section_id IS NULL OR v_student.section_id <> p_section_id THEN
     RETURN jsonb_build_object('ok', FALSE, 'error', 'Selected section does not match student roster record.');
   END IF;
 
-  IF p_full_name IS NOT NULL AND LENGTH(TRIM(p_full_name)) > 0 THEN
-    IF LOWER(TRIM(v_student.full_name)) <> LOWER(TRIM(p_full_name)) THEN
-      RETURN jsonb_build_object('ok', FALSE, 'error', 'Full name does not match the registered student record for this USN.');
-    END IF;
+  IF p_full_name IS NULL OR LENGTH(TRIM(p_full_name)) = 0 OR LOWER(TRIM(v_student.full_name)) <> LOWER(TRIM(p_full_name)) THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error', 'Full name does not match the registered student record for this USN.');
   END IF;
 
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -729,7 +727,8 @@ $$;
 -- 10. Student: Fetch Own Released Result Detail (Score Card, Certificate, Optional Answer Key)
 CREATE OR REPLACE FUNCTION public.student_get_result_detail(
   p_attempt_id UUID,
-  p_usn TEXT
+  p_usn TEXT,
+  p_full_name TEXT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -752,6 +751,10 @@ BEGIN
 
   IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', FALSE, 'error', 'Unauthorized student access.');
+  END IF;
+
+  IF p_full_name IS NULL OR LOWER(TRIM(v_student.full_name)) <> LOWER(TRIM(p_full_name)) THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error', 'Student identity verification failed.');
   END IF;
 
   SELECT * INTO v_attempt
@@ -864,3 +867,10 @@ BEGIN
   );
 END;
 $$;
+
+-- Strict Function Execution Grants
+REVOKE ALL ON FUNCTION public.evaluate_attempt_internal(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.teacher_toggle_quiz_pause(UUID, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.teacher_toggle_quiz_pause(UUID, BOOLEAN) TO authenticated;
+REVOKE ALL ON FUNCTION public.teacher_evaluate_and_release_results(UUID, BOOLEAN, BOOLEAN, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.teacher_evaluate_and_release_results(UUID, BOOLEAN, BOOLEAN, BOOLEAN) TO authenticated;

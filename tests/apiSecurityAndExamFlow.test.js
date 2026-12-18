@@ -136,8 +136,13 @@ describe('End-to-End API Security, Exam Engine & 500-Student Load Handling', () 
     const ownResult = await api.getStudentResultDetail({
       attemptId: joinRes.attempt.id,
       usn: '3SG24CS001',
+      fullName: 'Aarav Kulkarni',
     });
     expect(ownResult.result.reference_number).toMatch(/^SU-/);
+
+    await expect(
+      api.getStudentPortalData({ usn: '3SG24CS001', fullName: '', classId: 'cls_cse_5', sectionId: 'sec_5a' })
+    ).rejects.toThrow(/required/i);
   });
 
   it('handles 500 registered students and concurrent quiz operations cleanly', async () => {

@@ -31,14 +31,14 @@ export function StudentPortalPage() {
   const [classes, setClasses] = useState([]);
   const [sections, setSections] = useState([]);
 
-  // Student verification form
+  // Student verification form (pre-filled ONLY in local sandbox mode)
   const [form, setForm] = useState({
-    fullName: studentSession?.student?.full_name || 'Aarav Kulkarni',
-    usn: studentSession?.student?.usn || '3SG24CS001',
-    classId: studentSession?.student?.class_id || 'cls_cse_5',
-    sectionId: studentSession?.student?.section_id || 'sec_5a',
+    fullName: studentSession?.student?.full_name || (api.isSandbox ? 'Aarav Kulkarni' : ''),
+    usn: studentSession?.student?.usn || (api.isSandbox ? '3SG24CS001' : ''),
+    classId: studentSession?.student?.class_id || (api.isSandbox ? 'cls_cse_5' : ''),
+    sectionId: studentSession?.student?.section_id || (api.isSandbox ? 'sec_5a' : ''),
   });
-  const [accessCode, setAccessCode] = useState('SSCD-LIVE5');
+  const [accessCode, setAccessCode] = useState(api.isSandbox ? 'SSCD-LIVE5' : '');
   const [loading, setLoading] = useState(false);
   const [joining, setJoining] = useState(false);
 
@@ -117,6 +117,7 @@ export function StudentPortalPage() {
       const detail = await api.getStudentResultDetail({
         attemptId,
         usn: portalData.student.usn,
+        fullName: portalData.student.full_name,
       });
       await generateStudentResultPDF(detail);
       toast({ title: 'Result PDF downloaded', variant: 'success' });
@@ -130,6 +131,7 @@ export function StudentPortalPage() {
       const detail = await api.getStudentResultDetail({
         attemptId,
         usn: portalData.student.usn,
+        fullName: portalData.student.full_name,
       });
       await generateStudentCertificatePDF(detail);
       toast({ title: 'Certificate PDF downloaded', variant: 'success' });
@@ -143,6 +145,7 @@ export function StudentPortalPage() {
       const detail = await api.getStudentResultDetail({
         attemptId,
         usn: portalData.student.usn,
+        fullName: portalData.student.full_name,
       });
       setReviewDetail(detail);
     } catch (err) {

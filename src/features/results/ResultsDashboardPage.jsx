@@ -177,6 +177,7 @@ export function ResultsDashboardPage() {
     const detail = await api.getStudentResultDetail({
       attemptId: row.attempt_id,
       usn: row.usn,
+      fullName: row.student_name,
     }).catch(() => ({
       student: {
         full_name: row.student_name,

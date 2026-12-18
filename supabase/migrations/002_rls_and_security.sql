@@ -68,12 +68,9 @@ CREATE POLICY "Teachers and admins manage students" ON public.students
 CREATE POLICY "Authenticated student reads own record" ON public.students
   FOR SELECT USING (user_id = auth.uid());
 
--- QUIZZES
+-- QUIZZES (Teachers/admins only; students receive sanitized quiz metadata via SECURITY DEFINER RPC without access_code)
 CREATE POLICY "Teachers and admins manage quizzes" ON public.quizzes
   FOR ALL USING (public.is_teacher_or_admin()) WITH CHECK (public.is_teacher_or_admin());
-
-CREATE POLICY "Students see published quizzes via status" ON public.quizzes
-  FOR SELECT USING (status IN ('scheduled', 'active', 'paused', 'completed'));
 
 -- QUESTIONS & QUESTION_OPTIONS
 -- CRITICAL SECURITY RULE: Never expose question_options.is_correct to students directly!
@@ -88,12 +85,9 @@ CREATE POLICY "Teachers and admins manage question options" ON public.question_o
 CREATE POLICY "Teachers and admins manage question bank" ON public.question_bank
   FOR ALL USING (public.is_teacher_or_admin()) WITH CHECK (public.is_teacher_or_admin());
 
--- QUIZ ASSIGNMENTS
+-- QUIZ ASSIGNMENTS (Restricted to teachers/admins; student portal checks assignments server-side via RPC)
 CREATE POLICY "Teachers and admins manage quiz assignments" ON public.quiz_assignments
   FOR ALL USING (public.is_teacher_or_admin()) WITH CHECK (public.is_teacher_or_admin());
-
-CREATE POLICY "Anyone can view quiz assignments" ON public.quiz_assignments
-  FOR SELECT USING (TRUE);
 
 -- QUIZ ATTEMPTS & STUDENT ANSWERS
 -- Teachers/admins can view and monitor attempts; students mutate via SECURITY DEFINER RPCs

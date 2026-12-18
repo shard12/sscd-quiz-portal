@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { ToastProvider } from '@/contexts/ToastContext';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
+import { isConfigMissing } from '@/lib/supabase';
 import { AdminLayout } from '@/layouts/AdminLayout';
 import { StudentLayout } from '@/layouts/StudentLayout';
 import { PortalHomePage } from '@/pages/PortalHomePage';
@@ -21,7 +22,14 @@ import { StudentPortalPage } from '@/features/examinations/StudentPortalPage';
 import { ExamEnginePage } from '@/features/examinations/ExamEnginePage';
 
 function RequireStaff({ children }) {
-  const { user } = useAuth();
+  const { user, authLoading } = useAuth();
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500 dark:bg-slate-950">
+        Verifying university credentials...
+      </div>
+    );
+  }
   if (!user || (user.role !== 'admin' && user.role !== 'teacher')) {
     return <Navigate to="/login" replace />;
   }
@@ -29,6 +37,23 @@ function RequireStaff({ children }) {
 }
 
 export function App() {
+  if (isConfigMissing) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6 text-center dark:bg-slate-950">
+        <div className="max-w-md rounded-xl border border-red-200 bg-white p-8 shadow-lg dark:border-red-900 dark:bg-slate-900">
+          <h1 className="text-lg font-bold text-navy-900 dark:text-white">
+            Production Backend Configuration Required
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            Supabase environment variables (<code>VITE_SUPABASE_URL</code> and{' '}
+            <code>VITE_SUPABASE_ANON_KEY</code>) are not configured for this production build.
+            Sandbox fallback is disabled in production for security.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <ThemeProvider>
       <ToastProvider>

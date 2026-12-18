@@ -20,8 +20,8 @@ export function StaffLoginPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const [email, setEmail] = useState('teacher@sharnbasvauniversity.edu.in');
-  const [password, setPassword] = useState('sscd2026');
+  const [email, setEmail] = useState(api.isSandbox ? 'teacher@sharnbasvauniversity.edu.in' : '');
+  const [password, setPassword] = useState(api.isSandbox ? 'sscd2026' : '');
   const [roleTab, setRoleTab] = useState('teacher');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -55,6 +55,7 @@ export function StaffLoginPage() {
   const applySandboxPreset = (role) => {
     setRoleTab(role);
     setError('');
+    if (!api.isSandbox) return;
     if (role === 'admin') {
       setEmail('admin@sharnbasvauniversity.edu.in');
       setPassword('admin2026');

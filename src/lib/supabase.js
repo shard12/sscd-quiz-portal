@@ -15,6 +15,15 @@ const hasValidKey =
 
 export const isSupabaseConfigured = hasValidUrl && hasValidKey;
 
+// Sandbox mode is ONLY allowed in local dev/test or when explicitly opted-in via env flag
+export const isSandboxAllowed =
+  !isSupabaseConfigured &&
+  (import.meta.env.DEV ||
+    import.meta.env.MODE === 'test' ||
+    import.meta.env.VITE_ENABLE_SANDBOX_FALLBACK === 'true');
+
+export const isConfigMissing = !isSupabaseConfigured && !isSandboxAllowed;
+
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {

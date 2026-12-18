@@ -97,10 +97,9 @@ export function PortalHomePage() {
                   </h3>
                   <div className="space-y-3 text-xs text-navy-100">
                     <div className="rounded-lg bg-navy-950/60 p-3">
-                      <p className="font-semibold text-white">Students (CSE 5A – 5D)</p>
+                      <p className="font-semibold text-white">Students</p>
                       <p className="mt-1">
-                        Enter your Name, USN (e.g. <code className="text-gold-100">3SG24CS001</code>), Class, Section,
-                        and Quiz Access Code (<code className="text-gold-100">SSCD-LIVE5</code>) to begin.
+                        Enter your registered Name, USN, Class, Section, and the faculty-provided Quiz Access Code to begin.
                       </p>
                     </div>
                     <div className="rounded-lg bg-navy-950/60 p-3">

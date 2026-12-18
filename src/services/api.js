@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured, isSandboxAllowed } from '@/lib/supabase';
 import { generateId, generateAccessCode, normalizeUSN } from '@/lib/utils';
 import { evaluateAttempt, assignDeterministicRanks, arraysEqualSorted } from '@/utils/evaluation';
 import { createInitialSandboxData } from '@/services/seedData';
@@ -74,7 +74,7 @@ function recomputeQuizRanks(store, quizId) {
  * Supports Live Supabase when configured and Local Sandbox Mode otherwise.
  */
 export const api = {
-  isSandbox: !isSupabaseConfigured,
+  isSandbox: !isSupabaseConfigured && isSandboxAllowed,
 
   resetSandbox() {
     const fresh = createInitialSandboxData();
@@ -1341,12 +1341,15 @@ export const api = {
 
   // -------------------- STUDENT PORTAL & EXAM ENGINE --------------------
   async getStudentPortalData({ usn, fullName, classId, sectionId }) {
+    if (!fullName?.trim() || !usn?.trim() || !classId || !sectionId) {
+      throw new Error('Full name, USN, Class, and Section are all required for student verification.');
+    }
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.rpc('get_student_portal_data', {
         p_usn: usn,
-        p_full_name: fullName || null,
-        p_class_id: classId || null,
-        p_section_id: sectionId || null,
+        p_full_name: fullName,
+        p_class_id: classId,
+        p_section_id: sectionId,
       });
       if (error) throw new Error(error.message);
       if (!data?.ok) throw new Error(data?.error || 'Student validation failed.');
@@ -1759,11 +1762,12 @@ export const api = {
     };
   },
 
-  async getStudentResultDetail({ attemptId, usn }) {
+  async getStudentResultDetail({ attemptId, usn, fullName }) {
     if (isSupabaseConfigured && supabase) {
       const { data, error } = await supabase.rpc('student_get_result_detail', {
         p_attempt_id: attemptId,
         p_usn: usn,
+        p_full_name: fullName || null,
       });
       if (error) throw new Error(error.message);
       if (!data?.ok) throw new Error(data?.error || 'Result unavailable.');
@@ -1772,6 +1776,9 @@ export const api = {
     const store = loadStore();
     const stu = store.students.find((s) => normalizeUSN(s.usn) === normalizeUSN(usn));
     if (!stu) throw new Error('Unauthorized student access.');
+    if (fullName && stu.full_name.trim().toLowerCase() !== fullName.trim().toLowerCase()) {
+      throw new Error('Student identity verification failed.');
+    }
 
     const attempt = store.quiz_attempts.find((a) => a.id === attemptId && a.student_id === stu.id);
     if (!attempt) throw new Error('Attempt record not found for this student.');
