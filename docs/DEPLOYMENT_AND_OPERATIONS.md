@@ -19,8 +19,7 @@ git push -u origin main
 3. Add environment variables in **Settings → Environment variables**:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
-4. Add a `_redirects` file in `public/` (or configure SPA fallback) if needed:
-   `/* /index.html 200`
+4. SPA routing (`/login`, `/student`, `/admin/*`) is handled natively by Cloudflare via `wrangler.jsonc` (`"not_found_handling": "single-page-application"`) without a catch-all `_redirects` rule (which triggers Cloudflare Error `100324`).
 
 ## 3. Database Backup, Export & Restore
 ### Export / Backup
