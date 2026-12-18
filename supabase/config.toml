@@ -1,3 +1,6 @@
-# Minimal Supabase configuration for Edge Functions
+# Supabase Edge Functions configuration
 [functions.bulk-create-teacher]
 verify_jwt = true
+
+[functions.student-exam-api]
+verify_jwt = false

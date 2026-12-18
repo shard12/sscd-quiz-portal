@@ -969,24 +969,30 @@ export const api = {
       if (qErr) throw new Error(qErr.message);
 
       const quizId = savedQuiz.id;
-      await supabase.from('quiz_assignments').delete().eq('quiz_id', quizId);
+      const { error: delAssignErr } = await supabase.from('quiz_assignments').delete().eq('quiz_id', quizId);
+      if (delAssignErr) throw new Error(delAssignErr.message);
       if (sectionIds?.length) {
-        const { data: secRows } = await supabase.from('sections').select('id, class_id').in('id', sectionIds);
+        const { data: secRows, error: secErr } = await supabase.from('sections').select('id, class_id').in('id', sectionIds);
+        if (secErr) throw new Error(secErr.message);
         if (secRows?.length) {
-          await supabase.from('quiz_assignments').insert(
+          const { error: insAssignErr } = await supabase.from('quiz_assignments').insert(
             secRows.map((s) => ({ quiz_id: quizId, class_id: s.class_id, section_id: s.id }))
           );
+          if (insAssignErr) throw new Error(insAssignErr.message);
         }
       }
 
-      await supabase.from('quiz_student_assignments').delete().eq('quiz_id', quizId);
+      const { error: delStuAssignErr } = await supabase.from('quiz_student_assignments').delete().eq('quiz_id', quizId);
+      if (delStuAssignErr) throw new Error(delStuAssignErr.message);
       if (studentIds?.length) {
-        await supabase.from('quiz_student_assignments').insert(
+        const { error: insStuAssignErr } = await supabase.from('quiz_student_assignments').insert(
           studentIds.map((student_id) => ({ quiz_id: quizId, student_id }))
         );
+        if (insStuAssignErr) throw new Error(insStuAssignErr.message);
       }
 
-      await supabase.from('questions').delete().eq('quiz_id', quizId);
+      const { error: delQErr } = await supabase.from('questions').delete().eq('quiz_id', quizId);
+      if (delQErr) throw new Error(delQErr.message);
       for (let idx = 0; idx < (questionsData || []).length; idx += 1) {
         const q = questionsData[idx];
         const { data: insertedQ, error: insErr } = await supabase
@@ -1005,7 +1011,7 @@ export const api = {
         if (insErr) throw new Error(insErr.message);
 
         if (q.options?.length) {
-          await supabase.from('question_options').insert(
+          const { error: optErr } = await supabase.from('question_options').insert(
             q.options.map((o, oIdx) => ({
               question_id: insertedQ.id,
               option_label: o.option_label || String.fromCharCode(65 + oIdx),
@@ -1014,6 +1020,7 @@ export const api = {
               order_index: oIdx,
             }))
           );
+          if (optErr) throw new Error(optErr.message);
         }
       }
       return savedQuiz;

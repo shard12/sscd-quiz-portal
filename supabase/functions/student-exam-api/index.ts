@@ -1,12 +1,20 @@
 // Supabase Edge Function: student-exam-api
-// Provides a rate-limited, CORS-safe HTTP endpoint wrapping the exam RPCs.
+// Provides a rate-limited, CORS-safe HTTP endpoint wrapping the student exam RPCs.
 import { serve } from "https://deno.land/std@0.208.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+function json(body: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
 
 // Simple per-instance sliding window rate limit (best-effort on Edge)
 const rateMap = new Map<string, { count: number; resetAt: number }>();
@@ -28,53 +36,53 @@ serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
+  if (req.method !== "POST") {
+    return json({ ok: false, error: "Method not allowed. Use POST." }, 405);
+  }
+
   const clientIp = req.headers.get("x-forwarded-for") ?? "unknown";
   if (!checkRateLimit(clientIp)) {
-    return new Response(JSON.stringify({ ok: false, error: "Too many requests. Please slow down." }), {
-      status: 429,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json({ ok: false, error: "Too many requests. Please slow down." }, 429);
   }
 
   try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    if (!supabaseUrl || !serviceRoleKey) {
+      return json({ ok: false, error: "Edge Function environment secrets are missing." }, 500);
+    }
+
     const { action, payload } = await req.json();
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
-    );
+    const supabase = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
 
     const rpcMap: Record<string, string> = {
+      create_session: "student_create_session",
       portal: "get_student_portal_data",
+      quiz_summary: "get_quiz_public_summary",
       join: "student_join_quiz",
       save_answer: "student_save_answer",
       tab_switch: "student_record_tab_switch",
+      check_state: "student_check_exam_state",
       submit: "student_submit_attempt",
+      retest_request: "student_submit_retest_request",
+      result_detail: "student_get_result_detail",
+      leaderboard: "get_quiz_leaderboard",
     };
 
     const rpcName = rpcMap[action];
     if (!rpcName) {
-      return new Response(JSON.stringify({ ok: false, error: "Unsupported action" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return json({ ok: false, error: `Unsupported action: "${String(action)}"` }, 400);
     }
 
     const { data, error } = await supabase.rpc(rpcName, payload ?? {});
     if (error) {
-      return new Response(JSON.stringify({ ok: false, error: error.message }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return json({ ok: false, action, error: error.message }, 400);
     }
 
-    return new Response(JSON.stringify(data), {
-      status: 200,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json((data as Record<string, unknown>) ?? { ok: true }, 200);
   } catch (err) {
-    return new Response(JSON.stringify({ ok: false, error: String(err) }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
   }
 });
