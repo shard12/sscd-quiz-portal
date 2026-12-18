@@ -273,16 +273,32 @@ export const api = {
   },
 
   // -------------------- CLASSES & SECTIONS --------------------
-  async getClassesAndSections() {
+  async getClassesAndSections({ includeInactive = false } = {}) {
     if (isSupabaseConfigured && supabase) {
-      const [{ data: classes }, { data: sections }] = await Promise.all([
-        supabase.from('classes').select('*').order('name'),
-        supabase.from('sections').select('*').order('code'),
-      ]);
+      let clsQuery = supabase.from('classes').select('*').order('name');
+      let secQuery = supabase.from('sections').select('*').order('code');
+      if (!includeInactive) {
+        clsQuery = clsQuery.eq('is_active', true);
+        secQuery = secQuery.eq('is_active', true);
+      }
+      const [
+        { data: classes, error: clsErr },
+        { data: sections, error: secErr },
+      ] = await Promise.all([clsQuery, secQuery]);
+
+      if (clsErr) {
+        throw new Error(`Failed to load classes (${clsErr.code || 'DB_ERROR'}): ${clsErr.message}`);
+      }
+      if (secErr) {
+        throw new Error(`Failed to load sections (${secErr.code || 'DB_ERROR'}): ${secErr.message}`);
+      }
       return { classes: classes || [], sections: sections || [] };
     }
     const store = loadStore();
-    return { classes: store.classes, sections: store.sections };
+    return {
+      classes: includeInactive ? store.classes : store.classes.filter((c) => c.is_active !== false),
+      sections: includeInactive ? store.sections : store.sections.filter((s) => s.is_active !== false),
+    };
   },
 
   async saveClass(payload, actor) {
@@ -438,22 +454,101 @@ export const api = {
     };
   },
 
-  // -------------------- STUDENTS --------------------
-  async getStudents() {
+  // -------------------- STUDENTS (ACTIVE & ARCHIVED / REMOVED) --------------------
+  async getStudents({ includeArchived = false, onlyArchived = false } = {}) {
     if (isSupabaseConfigured && supabase) {
-      const { data, error } = await supabase
+      let query = supabase
         .from('students')
         .select('*, classes(name), sections(name, code)')
         .order('usn');
+      if (onlyArchived) {
+        query = query.not('archived_at', 'is', null);
+      } else if (!includeArchived) {
+        query = query.is('archived_at', null);
+      }
+      const { data, error } = await query;
       if (error) throw new Error(error.message);
       return (data || []).map((s) => ({
         ...s,
+        is_archived: Boolean(s.archived_at),
         class_name: s.classes?.name || '—',
         section_name: s.sections?.code || s.sections?.name || '—',
       }));
     }
     const store = loadStore();
-    return store.students.map((s) => enrichStudent(store, s));
+    return store.students
+      .filter((s) => {
+        if (onlyArchived) return Boolean(s.archived_at);
+        if (!includeArchived) return !s.archived_at;
+        return true;
+      })
+      .map((s) => ({
+        ...enrichStudent(store, s),
+        is_archived: Boolean(s.archived_at),
+      }));
+  },
+
+  async archiveStudent(studentId, reason = '', actor = null) {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('admin_archive_student', {
+        p_student_id: studentId,
+        p_reason: reason || null,
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || 'Could not remove student.');
+      return this.getStudents();
+    }
+    const store = loadStore();
+    const stu = store.students.find((s) => s.id === studentId);
+    if (!stu) throw new Error('Student not found.');
+    stu.archived_at = new Date().toISOString();
+    stu.archived_reason = reason?.trim() || null;
+    stu.archived_by = actor?.id || null;
+    logAudit(store, actor, 'STUDENT_ARCHIVED', 'student', studentId, {
+      usn: stu.usn,
+      full_name: stu.full_name,
+      reason: stu.archived_reason,
+    });
+    saveStore(store);
+    return this.getStudents();
+  },
+
+  async restoreStudent(studentId, targetSectionId = null, actor = null) {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('admin_restore_student', {
+        p_student_id: studentId,
+        p_target_section_id: targetSectionId || null,
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || 'Could not restore student.');
+      return this.getStudents({ onlyArchived: true });
+    }
+    const store = loadStore();
+    const stu = store.students.find((s) => s.id === studentId);
+    if (!stu) throw new Error('Student not found.');
+    if (!stu.archived_at) throw new Error('Student is already active.');
+
+    const destSectionId = targetSectionId || stu.section_id;
+    const destSection = store.sections.find((s) => s.id === destSectionId);
+    if (!destSection) throw new Error('Original section no longer exists. Please select a valid section.');
+
+    const dupActive = store.students.find(
+      (s) => s.id !== stu.id && !s.archived_at && normalizeUSN(s.usn) === normalizeUSN(stu.usn)
+    );
+    if (dupActive) throw new Error(`An active student with USN ${stu.usn} already exists.`);
+
+    stu.archived_at = null;
+    stu.archived_reason = null;
+    stu.archived_by = null;
+    stu.section_id = destSection.id;
+    stu.class_id = destSection.class_id;
+    stu.registration_status = 'registered';
+    logAudit(store, actor, 'STUDENT_RESTORED', 'student', studentId, {
+      usn: stu.usn,
+      section_code: destSection.code,
+    });
+    saveStore(store);
+    return this.getStudents({ onlyArchived: true });
   },
 
   async saveStudent(payload, actor) {
@@ -666,10 +761,11 @@ export const api = {
 
   async getQuizFull(quizId) {
     if (isSupabaseConfigured && supabase) {
-      const [{ data: quiz, error }, { data: questions }, { data: assignments }] = await Promise.all([
+      const [{ data: quiz, error }, { data: questions }, { data: assignments }, { data: studentAssigns }] = await Promise.all([
         supabase.from('quizzes').select('*').eq('id', quizId).single(),
         supabase.from('questions').select('*, question_options(*)').eq('quiz_id', quizId).order('order_index'),
         supabase.from('quiz_assignments').select('section_id').eq('quiz_id', quizId),
+        supabase.from('quiz_student_assignments').select('student_id').eq('quiz_id', quizId),
       ]);
       if (error || !quiz) return null;
       return {
@@ -679,6 +775,7 @@ export const api = {
           options: (q.question_options || []).sort((a, b) => a.order_index - b.order_index),
         })),
         section_ids: (assignments || []).map((a) => a.section_id),
+        student_ids: (studentAssigns || []).map((a) => a.student_id),
       };
     }
     const store = loadStore();
@@ -688,14 +785,49 @@ export const api = {
       .filter((q) => q.quiz_id === quizId)
       .sort((a, b) => a.order_index - b.order_index);
     const assignments = store.quiz_assignments.filter((a) => a.quiz_id === quizId);
+    const studentAssigns = (store.quiz_student_assignments || []).filter((a) => a.quiz_id === quizId);
     return {
       quiz,
       questions,
       section_ids: assignments.map((a) => a.section_id),
+      student_ids: studentAssigns.map((a) => a.student_id),
     };
   },
 
-  async saveQuiz({ quizData, questionsData, sectionIds }, actor) {
+  async getQuizPublicSummary(accessCode) {
+    const cleanCode = String(accessCode || '').trim().toUpperCase();
+    if (!cleanCode) throw new Error('Quiz access code is required.');
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('get_quiz_public_summary', {
+        p_access_code: cleanCode,
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || 'Quiz not found or not published.');
+      return data.quiz;
+    }
+    const store = loadStore();
+    const quiz = store.quizzes.find((q) => q.access_code.toUpperCase() === cleanCode);
+    if (!quiz || quiz.status === 'draft') {
+      throw new Error('Quiz not found or not yet published.');
+    }
+    const question_count = store.questions.filter((q) => q.quiz_id === quiz.id).length;
+    return {
+      id: quiz.id,
+      title: quiz.title,
+      subject: quiz.subject,
+      activity_title: quiz.activity_title,
+      description: quiz.description,
+      duration_minutes: quiz.duration_minutes,
+      total_marks: quiz.total_marks,
+      question_count,
+      start_time: quiz.start_time,
+      end_time: quiz.end_time,
+      status: quiz.status,
+      max_attempts: quiz.max_attempts,
+    };
+  },
+
+  async saveQuiz({ quizData, questionsData, sectionIds, studentIds = [] }, actor) {
     const totalMarks = (questionsData || []).reduce((sum, q) => sum + (Number(q.marks) || 1), 0);
     if (isSupabaseConfigured && supabase) {
       const row = {
@@ -735,6 +867,13 @@ export const api = {
             secRows.map((s) => ({ quiz_id: quizId, class_id: s.class_id, section_id: s.id }))
           );
         }
+      }
+
+      await supabase.from('quiz_student_assignments').delete().eq('quiz_id', quizId);
+      if (studentIds?.length) {
+        await supabase.from('quiz_student_assignments').insert(
+          studentIds.map((student_id) => ({ quiz_id: quizId, student_id }))
+        );
       }
 
       await supabase.from('questions').delete().eq('quiz_id', quizId);
@@ -828,6 +967,17 @@ export const api = {
           section_id: sec.id,
         });
       }
+    }
+
+    store.quiz_student_assignments = (store.quiz_student_assignments || []).filter(
+      (a) => a.quiz_id !== quizId
+    );
+    for (const student_id of studentIds || []) {
+      store.quiz_student_assignments.push({
+        id: generateId('qsa'),
+        quiz_id: quizId,
+        student_id,
+      });
     }
 
     // Replace questions preserving option IDs if present
@@ -1104,6 +1254,7 @@ export const api = {
           class_name: stu.class_name || '—',
           section_id: stu.section_id,
           section_name: stu.section_name || '—',
+          is_archived: Boolean(stu.archived_at),
           attempt_status: att?.status || 'submitted',
           time_taken_seconds: att?.time_taken_seconds || 0,
           submitted_at: att?.submitted_at || r.evaluated_at,
@@ -1111,7 +1262,7 @@ export const api = {
       });
 
       const attemptedIds = new Set(enrichedResults.map((r) => r.student_id));
-      const absentStudents = assignedStudents.filter((s) => !attemptedIds.has(s.id));
+      const absentStudents = assignedStudents.filter((s) => !s.archived_at && !attemptedIds.has(s.id));
 
       return {
         quiz,
@@ -1157,6 +1308,7 @@ export const api = {
           class_name: stu.class_name || '—',
           section_id: stu.section_id,
           section_name: stu.section_name || '—',
+          is_archived: Boolean(stu.archived_at),
           attempt_status: att?.status || 'submitted',
           time_taken_seconds: att?.time_taken_seconds || 0,
           submitted_at: att?.submitted_at || r.evaluated_at,
@@ -1165,7 +1317,7 @@ export const api = {
       .sort((a, b) => (a.rank || 9999) - (b.rank || 9999));
 
     const attemptedStudentIds = new Set(results.map((r) => r.student_id));
-    const absentStudents = assignedStudents.filter((s) => !attemptedStudentIds.has(s.id));
+    const absentStudents = assignedStudents.filter((s) => !s.archived_at && !attemptedStudentIds.has(s.id));
 
     return {
       quiz,
@@ -1315,7 +1467,7 @@ export const api = {
         { data: results },
         { data: auditLogs },
       ] = await Promise.all([
-        supabase.from('students').select('id, section_id'),
+        supabase.from('students').select('id, section_id, archived_at'),
         supabase.from('classes').select('id'),
         supabase.from('sections').select('id, code'),
         supabase.from('quizzes').select('id, status'),
@@ -1324,13 +1476,19 @@ export const api = {
         supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(10),
       ]);
 
-      const stuList = students || [];
+      const stuList = (students || []).filter((s) => !s.archived_at);
+      const totalArchivedStudents = (students || []).filter((s) => Boolean(s.archived_at)).length;
+      const activeIds = new Set(stuList.map((s) => s.id));
       const qList = quizzes || [];
-      const attList = attempts || [];
-      const resList = results || [];
+      const attList = (attempts || []).filter((a) => activeIds.has(a.student_id));
+      const resList = (results || []).filter((r) => activeIds.has(r.student_id));
 
       const submittedAttempts = attList.filter((a) => a.status === 'submitted' || a.status === 'auto_submitted');
+      const pendingAttempts = attList.filter((a) => a.status === 'in_progress').length;
       const studentsAttempted = new Set(submittedAttempts.map((a) => a.student_id)).size;
+      const participationPct = stuList.length > 0
+        ? Math.round((studentsAttempted / stuList.length) * 1000) / 10
+        : 0;
 
       const avgMarks = resList.length
         ? Math.round((resList.reduce((a, b) => a + Number(b.marks_obtained), 0) / resList.length) * 100) / 100
@@ -1352,12 +1510,15 @@ export const api = {
 
       return {
         totalStudents: stuList.length,
+        totalArchivedStudents,
         totalClasses: (classes || []).length,
         totalSections: (sections || []).length,
         totalQuizzes: qList.length,
         activeQuizzes: qList.filter((q) => q.status === 'active').length,
         completedQuizzes: qList.filter((q) => q.status === 'completed').length,
         studentsAttempted,
+        pendingAttempts,
+        participationPct,
         studentsAbsent: Math.max(0, stuList.length - studentsAttempted),
         avgMarks,
         highestMarks,
@@ -1367,35 +1528,44 @@ export const api = {
       };
     }
     const store = loadStore();
-    const totalStudents = store.students.length;
+    const activeStudents = store.students.filter((s) => !s.archived_at);
+    const totalArchivedStudents = store.students.filter((s) => Boolean(s.archived_at)).length;
+    const activeIds = new Set(activeStudents.map((s) => s.id));
+    const totalStudents = activeStudents.length;
     const totalClasses = store.classes.length;
     const totalSections = store.sections.length;
     const totalQuizzes = store.quizzes.length;
     const activeQuizzes = store.quizzes.filter((q) => q.status === 'active').length;
     const completedQuizzes = store.quizzes.filter((q) => q.status === 'completed').length;
 
-    const submittedAttempts = store.quiz_attempts.filter(
+    const activeAttempts = store.quiz_attempts.filter((a) => activeIds.has(a.student_id));
+    const activeResults = store.results.filter((r) => activeIds.has(r.student_id));
+    const submittedAttempts = activeAttempts.filter(
       (a) => a.status === 'submitted' || a.status === 'auto_submitted'
     );
+    const pendingAttempts = activeAttempts.filter((a) => a.status === 'in_progress').length;
     const studentsAttempted = new Set(submittedAttempts.map((a) => a.student_id)).size;
     const studentsAbsent = Math.max(0, totalStudents - studentsAttempted);
-
-    const pctList = store.results.map((r) => Number(r.percentage));
-    const avgMarks = store.results.length
-      ? Math.round((store.results.reduce((a, b) => a + Number(b.marks_obtained), 0) / store.results.length) * 100) / 100
+    const participationPct = totalStudents > 0
+      ? Math.round((studentsAttempted / totalStudents) * 1000) / 10
       : 0;
-    const highestMarks = store.results.length
-      ? Math.max(...store.results.map((r) => Number(r.marks_obtained)))
+
+    const pctList = activeResults.map((r) => Number(r.percentage));
+    const avgMarks = activeResults.length
+      ? Math.round((activeResults.reduce((a, b) => a + Number(b.marks_obtained), 0) / activeResults.length) * 100) / 100
+      : 0;
+    const highestMarks = activeResults.length
+      ? Math.max(...activeResults.map((r) => Number(r.marks_obtained)))
       : 0;
     const avgPercentage = pctList.length
       ? Math.round((pctList.reduce((a, b) => a + b, 0) / pctList.length) * 100) / 100
       : 0;
 
-    // Section-wise student distribution & average score
+    // Section-wise student distribution & average score (active students only)
     const sectionOverview = store.sections.map((sec) => {
-      const secStudents = store.students.filter((s) => s.section_id === sec.id);
+      const secStudents = activeStudents.filter((s) => s.section_id === sec.id);
       const stuIds = new Set(secStudents.map((s) => s.id));
-      const secResults = store.results.filter((r) => stuIds.has(r.student_id));
+      const secResults = activeResults.filter((r) => stuIds.has(r.student_id));
       const secAvgPct = secResults.length
         ? Math.round((secResults.reduce((a, b) => a + Number(b.percentage), 0) / secResults.length) * 10) / 10
         : 0;
@@ -1409,12 +1579,15 @@ export const api = {
 
     return {
       totalStudents,
+      totalArchivedStudents,
       totalClasses,
       totalSections,
       totalQuizzes,
       activeQuizzes,
       completedQuizzes,
       studentsAttempted,
+      pendingAttempts,
+      participationPct,
       studentsAbsent,
       avgMarks,
       highestMarks,
@@ -1422,6 +1595,149 @@ export const api = {
       sectionOverview,
       recentActivity: store.audit_logs.slice(0, 10),
     };
+  },
+
+  // -------------------- STUDENT AUTHENTICATION --------------------
+  async activateStudentAccount({ fullName, usn, classId, sectionId, email, password }) {
+    if (!fullName?.trim() || !usn?.trim() || !classId || !sectionId || !email?.trim() || !password) {
+      throw new Error('All fields (Name, USN, Class, Section, Email, Password) are required.');
+    }
+    if (String(password).length < 6) {
+      throw new Error('Password must be at least 6 characters.');
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
+        email: email.trim().toLowerCase(),
+        password,
+        options: { data: { full_name: fullName.trim(), usn: normalizeUSN(usn), role: 'student' } },
+      });
+      if (signUpErr) throw new Error(signUpErr.message);
+      if (!signUpData?.session) {
+        // Email confirmation may be enabled in Supabase Auth settings
+        return {
+          ok: true,
+          needsEmailConfirmation: true,
+          message: 'Check your email to confirm your account, then sign in to complete activation.',
+        };
+      }
+      const { data: linkRes, error: linkErr } = await supabase.rpc('student_link_auth_user', {
+        p_full_name: fullName.trim(),
+        p_usn: normalizeUSN(usn),
+        p_class_id: classId,
+        p_section_id: sectionId,
+      });
+      if (linkErr || !linkRes?.ok) {
+        await supabase.auth.signOut();
+        throw new Error(linkErr?.message || linkRes?.error || 'Could not link account to student roster.');
+      }
+      return this.getStudentPortalData({
+        usn: linkRes.student.usn,
+        fullName: linkRes.student.full_name,
+        classId: linkRes.student.class_id,
+        sectionId: linkRes.student.section_id,
+      });
+    }
+
+    // Local Sandbox Mode
+    const store = loadStore();
+    const stu = store.students.find((s) => normalizeUSN(s.usn) === normalizeUSN(usn));
+    if (!stu) throw new Error('USN not found in the university student roster.');
+    if (stu.archived_at) throw new Error('This student record has been removed from the active roster.');
+    if (stu.full_name.trim().toLowerCase() !== fullName.trim().toLowerCase()) {
+      throw new Error('Full name does not match the registered student record.');
+    }
+    if (stu.class_id !== classId || stu.section_id !== sectionId) {
+      throw new Error('Class or section does not match your roster record.');
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    const emailTaken = store.students.some(
+      (s) => s.id !== stu.id && s.auth_email && s.auth_email.toLowerCase() === cleanEmail
+    );
+    if (emailTaken) throw new Error('This email is already linked to another student account.');
+
+    stu.email = stu.email || cleanEmail;
+    stu.auth_email = cleanEmail;
+    stu.auth_password = password;
+    stu.user_id = stu.user_id || generateId('usr');
+    logAudit(store, { id: stu.user_id, full_name: stu.full_name, role: 'student' }, 'STUDENT_ACCOUNT_ACTIVATED', 'student', stu.id, { usn: stu.usn });
+    saveStore(store);
+
+    return this.getStudentPortalData({
+      usn: stu.usn,
+      fullName: stu.full_name,
+      classId: stu.class_id,
+      sectionId: stu.section_id,
+    });
+  },
+
+  async loginStudentAccount({ email, password }) {
+    if (!email?.trim() || !password) {
+      throw new Error('Email and password are required.');
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password,
+      });
+      if (error) throw new Error(error.message);
+      const { data: stu, error: stuErr } = await supabase
+        .from('students')
+        .select('*')
+        .eq('user_id', data.user.id)
+        .maybeSingle();
+      if (stuErr) throw new Error(stuErr.message);
+      if (!stu) {
+        await supabase.auth.signOut();
+        throw new Error('No student roster record is linked to this email yet. Please use "Activate Account" first.');
+      }
+      if (stu.archived_at) {
+        await supabase.auth.signOut();
+        throw new Error('This student account has been removed from the active roster.');
+      }
+      return this.getStudentPortalData({
+        usn: stu.usn,
+        fullName: stu.full_name,
+        classId: stu.class_id,
+        sectionId: stu.section_id,
+      });
+    }
+
+    const store = loadStore();
+    const cleanEmail = email.trim().toLowerCase();
+    const stu = store.students.find(
+      (s) => (s.auth_email || s.email || '').toLowerCase() === cleanEmail && s.auth_password === password
+    );
+    if (!stu) throw new Error('Invalid email or password. If this is your first visit, click "Activate Account".');
+    if (stu.archived_at) throw new Error('This student account has been removed from the active roster.');
+
+    return this.getStudentPortalData({
+      usn: stu.usn,
+      fullName: stu.full_name,
+      classId: stu.class_id,
+      sectionId: stu.section_id,
+    });
+  },
+
+  async resetStudentPassword({ email }) {
+    if (!email?.trim()) throw new Error('Please enter your registered email address.');
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+        redirectTo: `${window.location.origin}/student`,
+      });
+      if (error) throw new Error(error.message);
+      return { ok: true, message: 'Password reset link sent to your email address.' };
+    }
+    return {
+      ok: true,
+      message: 'In Local Sandbox Mode, email delivery is simulated. Contact your coordinator to reset sandbox credentials.',
+    };
+  },
+
+  async logoutStudentAccount() {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut();
+    }
   },
 
   // -------------------- STUDENT PORTAL & EXAM ENGINE --------------------
@@ -1445,6 +1761,9 @@ export const api = {
     const cleanUsn = normalizeUSN(usn);
     const stu = store.students.find((s) => normalizeUSN(s.usn) === cleanUsn);
     if (!stu) throw new Error('USN not found in the university student roster.');
+    if (stu.archived_at) {
+      throw new Error('This student account has been archived/removed from the active roster.');
+    }
     if (stu.registration_status !== 'registered') {
       throw new Error(`Student registration status is "${stu.registration_status}". Contact your faculty coordinator.`);
     }
@@ -1459,9 +1778,10 @@ export const api = {
     }
 
     const enrichedStudent = enrichStudent(store, stu);
-    const assignedQuizIds = new Set(
-      store.quiz_assignments.filter((qa) => qa.section_id === stu.section_id).map((qa) => qa.quiz_id)
-    );
+    const assignedQuizIds = new Set([
+      ...store.quiz_assignments.filter((qa) => qa.section_id === stu.section_id).map((qa) => qa.quiz_id),
+      ...(store.quiz_student_assignments || []).filter((qa) => qa.student_id === stu.id).map((qa) => qa.quiz_id),
+    ]);
 
     const quizzes = store.quizzes
       .filter((q) => assignedQuizIds.has(q.id) && ['scheduled', 'active', 'paused', 'completed'].includes(q.status))
@@ -1472,6 +1792,7 @@ export const api = {
         activity_title: q.activity_title,
         description: q.description,
         instructions: q.instructions,
+        access_code: q.access_code,
         duration_minutes: q.duration_minutes,
         total_marks: q.total_marks,
         passing_percentage: q.passing_percentage,
@@ -1483,7 +1804,6 @@ export const api = {
         answer_key_visible: q.answer_key_visible,
         leaderboard_visible: q.leaderboard_visible,
         negative_marking_enabled: q.negative_marking_enabled,
-        // Never leak access_code unless teacher shares it, and never leak questions/answers here
       }));
 
     const attempts = store.quiz_attempts
@@ -1546,6 +1866,7 @@ export const api = {
     const store = loadStore();
     const stu = store.students.find((s) => normalizeUSN(s.usn) === normalizeUSN(usn));
     if (!stu) throw new Error('USN is not registered in the student roster.');
+    if (stu.archived_at) throw new Error('Your student record has been removed from the active roster.');
     if (stu.full_name.trim().toLowerCase() !== String(fullName || '').trim().toLowerCase()) {
       throw new Error('Full name does not match the registered student record.');
     }
@@ -1561,10 +1882,10 @@ export const api = {
     );
     if (!quiz) throw new Error('Invalid quiz access code.');
 
-    const assigned = store.quiz_assignments.some(
-      (qa) => qa.quiz_id === quiz.id && qa.section_id === stu.section_id
-    );
-    if (!assigned) throw new Error('This quiz is not assigned to your section.');
+    const assigned =
+      store.quiz_assignments.some((qa) => qa.quiz_id === quiz.id && qa.section_id === stu.section_id) ||
+      (store.quiz_student_assignments || []).some((qa) => qa.quiz_id === quiz.id && qa.student_id === stu.id);
+    if (!assigned) throw new Error('This quiz is not assigned to your section or student account.');
 
     if (quiz.status === 'paused') throw new Error('This examination is currently paused by the instructor.');
     if (quiz.status !== 'active') throw new Error(`Quiz is not active (current status: ${quiz.status}).`);

@@ -52,6 +52,7 @@ export function ResultsDashboardPage() {
   const [classFilter, setClassFilter] = useState('all');
   const [sectionFilter, setSectionFilter] = useState('all');
   const [passFilter, setPassFilter] = useState('all');
+  const [archiveFilter, setArchiveFilter] = useState('active'); // 'active' | 'archived' | 'all'
   const [minMarks, setMinMarks] = useState('');
   const [maxMarks, setMaxMarks] = useState('');
   const [sortBy, setSortBy] = useState('rank_asc');
@@ -86,6 +87,8 @@ export function ResultsDashboardPage() {
     const maxM = maxMarks !== '' ? Number(maxMarks) : Infinity;
 
     const list = bundle.results.filter((r) => {
+      if (archiveFilter === 'active' && r.is_archived) return false;
+      if (archiveFilter === 'archived' && !r.is_archived) return false;
       if (sectionFilter !== 'all' && r.section_id !== sectionFilter) return false;
       if (classFilter !== 'all') {
         const sec = sections.find((s) => s.id === r.section_id);
@@ -115,7 +118,7 @@ export function ResultsDashboardPage() {
           return (a.rank || 9999) - (b.rank || 9999);
       }
     });
-  }, [bundle, search, classFilter, sectionFilter, passFilter, minMarks, maxMarks, sortBy, sections]);
+  }, [bundle, search, classFilter, sectionFilter, passFilter, archiveFilter, minMarks, maxMarks, sortBy, sections]);
 
   const filteredAbsent = useMemo(() => {
     if (!bundle) return [];
@@ -131,6 +134,8 @@ export function ResultsDashboardPage() {
   const analytics = useMemo(() => {
     if (!bundle) return null;
     const scopedAssigned = bundle.assignedStudents.filter((s) => {
+      if (archiveFilter === 'active' && s.archived_at) return false;
+      if (archiveFilter === 'archived' && !s.archived_at) return false;
       if (sectionFilter !== 'all' && s.section_id !== sectionFilter) return false;
       if (classFilter !== 'all' && s.class_id !== classFilter) return false;
       return true;
@@ -436,6 +441,18 @@ export function ResultsDashboardPage() {
               >
                 Absent Students ({filteredAbsent.length})
               </Button>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Roster Scope:</span>
+              <Select
+                value={archiveFilter}
+                onChange={(e) => { setArchiveFilter(e.target.value); setPage(1); }}
+                className="h-8 w-44 text-xs"
+              >
+                <option value="active">Active Students Only</option>
+                <option value="all">Include Archived (Historical)</option>
+                <option value="archived">Archived Students Only</option>
+              </Select>
             </div>
           </div>
 

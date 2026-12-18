@@ -9,6 +9,7 @@ import { PortalHomePage } from '@/pages/PortalHomePage';
 import { StaffLoginPage } from '@/pages/StaffLoginPage';
 import { AdminDashboardPage } from '@/features/admin/AdminDashboardPage';
 import { StudentsManagementPage } from '@/features/students/StudentsManagementPage';
+import { RemovedStudentsPage } from '@/features/students/RemovedStudentsPage';
 import { ClassesSectionsPage } from '@/features/admin/ClassesSectionsPage';
 import { TeacherAccountsPage } from '@/features/admin/TeacherAccountsPage';
 import { AnnouncementsPage } from '@/features/admin/AnnouncementsPage';
@@ -19,6 +20,7 @@ import { QuizWizardPage } from '@/features/quizzes/QuizWizardPage';
 import { LiveMonitoringPage } from '@/features/analytics/LiveMonitoringPage';
 import { ResultsDashboardPage } from '@/features/results/ResultsDashboardPage';
 import { StudentPortalPage } from '@/features/examinations/StudentPortalPage';
+import { DirectQuizEntryPage } from '@/features/examinations/DirectQuizEntryPage';
 import { ExamEnginePage } from '@/features/examinations/ExamEnginePage';
 
 function RequireStaff({ children }) {
@@ -63,10 +65,11 @@ export function App() {
               <Route path="/" element={<PortalHomePage />} />
               <Route path="/login" element={<StaffLoginPage />} />
 
-              {/* Student Portal */}
+              {/* Student Portal & Direct Quiz Link */}
               <Route path="/student" element={<StudentLayout />}>
                 <Route index element={<StudentPortalPage />} />
               </Route>
+              <Route path="/quiz/:accessCode" element={<DirectQuizEntryPage />} />
               <Route path="/student/exam/:attemptId" element={<ExamEnginePage />} />
 
               {/* Admin & Teacher Portal */}
@@ -80,6 +83,7 @@ export function App() {
               >
                 <Route index element={<AdminDashboardPage />} />
                 <Route path="students" element={<StudentsManagementPage />} />
+                <Route path="removed-students" element={<RemovedStudentsPage />} />
                 <Route path="classes" element={<ClassesSectionsPage />} />
                 <Route path="quizzes" element={<QuizzesListPage />} />
                 <Route path="quizzes/new" element={<QuizWizardPage />} />

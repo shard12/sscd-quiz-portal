@@ -61,14 +61,14 @@ export function AdminDashboardPage() {
   }
 
   const kpis = [
-    { label: 'Registered Students', value: stats.totalStudents, icon: Users, tone: 'text-navy-700 bg-navy-50 dark:bg-navy-900/50 dark:text-navy-300' },
-    { label: 'Total Classes', value: stats.totalClasses, icon: Layers, tone: 'text-sky-700 bg-sky-50 dark:bg-sky-900/40 dark:text-sky-300' },
-    { label: 'Total Sections', value: stats.totalSections, icon: Layers, tone: 'text-indigo-700 bg-indigo-50 dark:bg-indigo-900/40 dark:text-indigo-300' },
-    { label: 'Total Quizzes', value: stats.totalQuizzes, icon: BookOpenCheck, tone: 'text-navy-700 bg-navy-50 dark:bg-navy-900/50 dark:text-navy-300' },
+    { label: 'Active Students', value: stats.totalStudents, icon: Users, tone: 'text-navy-700 bg-navy-50 dark:bg-navy-900/50 dark:text-navy-300' },
+    { label: 'Archived Students', value: stats.totalArchivedStudents ?? 0, icon: UserX, tone: 'text-slate-700 bg-slate-100 dark:bg-slate-800 dark:text-slate-300' },
+    { label: 'Classes / Sections', value: `${stats.totalClasses} / ${stats.totalSections}`, icon: Layers, tone: 'text-sky-700 bg-sky-50 dark:bg-sky-900/40 dark:text-sky-300' },
+    { label: 'Total Quizzes', value: stats.totalQuizzes, icon: BookOpenCheck, tone: 'text-indigo-700 bg-indigo-50 dark:bg-indigo-900/40 dark:text-indigo-300' },
     { label: 'Active Quizzes', value: stats.activeQuizzes, icon: Activity, tone: 'text-emerald-700 bg-emerald-50 dark:bg-emerald-900/40 dark:text-emerald-300' },
-    { label: 'Completed Quizzes', value: stats.completedQuizzes, icon: CheckCircle2, tone: 'text-slate-700 bg-slate-100 dark:bg-slate-800 dark:text-slate-300' },
-    { label: 'Students Attempted', value: stats.studentsAttempted, icon: CheckCircle2, tone: 'text-emerald-700 bg-emerald-50 dark:bg-emerald-900/40 dark:text-emerald-300' },
-    { label: 'Students Absent', value: stats.studentsAbsent, icon: UserX, tone: 'text-amber-700 bg-amber-50 dark:bg-amber-900/40 dark:text-amber-300' },
+    { label: 'Completed Attempts', value: stats.studentsAttempted, icon: CheckCircle2, tone: 'text-emerald-700 bg-emerald-50 dark:bg-emerald-900/40 dark:text-emerald-300' },
+    { label: 'Pending Attempts', value: stats.pendingAttempts ?? 0, icon: Activity, tone: 'text-amber-700 bg-amber-50 dark:bg-amber-900/40 dark:text-amber-300' },
+    { label: 'Participation %', value: `${stats.participationPct ?? 0}%`, icon: TrendingUp, tone: 'text-blue-700 bg-blue-50 dark:bg-blue-900/40 dark:text-blue-300' },
     { label: 'Average Marks', value: stats.avgMarks, icon: TrendingUp, tone: 'text-blue-700 bg-blue-50 dark:bg-blue-900/40 dark:text-blue-300' },
     { label: 'Highest Marks', value: stats.highestMarks, icon: Award, tone: 'text-gold-600 bg-gold-50 dark:bg-gold-500/20 dark:text-gold-400' },
   ];

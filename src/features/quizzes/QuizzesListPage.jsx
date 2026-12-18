@@ -12,6 +12,8 @@ import {
   BarChart3,
   CheckCircle2,
   Files,
+  Link2,
+  Share2,
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -84,6 +86,31 @@ export function QuizzesListPage() {
     toast({ title: 'Access code copied', description: code, variant: 'info' });
   };
 
+  const getQuizUrl = (code) => `${window.location.origin}/quiz/${code}`;
+
+  const copyQuizLink = (code) => {
+    const url = getQuizUrl(code);
+    navigator.clipboard?.writeText(url);
+    toast({ title: 'Quiz link copied!', description: url, variant: 'success' });
+  };
+
+  const shareQuiz = async (quiz) => {
+    const url = getQuizUrl(quiz.access_code);
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${quiz.subject} — ${quiz.title}`,
+          text: `Open this link to attempt ${quiz.title} (Sharnbasva University SSCD Quiz Portal).`,
+          url,
+        });
+        return;
+      } catch {
+        // user cancelled share dialog or unsupported
+      }
+    }
+    copyQuizLink(quiz.access_code);
+  };
+
   const filtered = quizzes.filter((q) => statusFilter === 'all' || q.status === statusFilter);
 
   return (
@@ -151,6 +178,21 @@ export function QuizzesListPage() {
                     Attempts: <strong>{q.attempt_count}</strong> ({q.submitted_count} submitted) •{' '}
                     Results: <strong>{q.results_released ? 'Released' : 'Hidden'}</strong>
                   </p>
+                  {q.status !== 'draft' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <code className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-navy-800 dark:bg-slate-800 dark:text-navy-200">
+                        {getQuizUrl(q.access_code)}
+                      </code>
+                      <Button variant="outline" size="sm" onClick={() => copyQuizLink(q.access_code)}>
+                        <Link2 className="h-3.5 w-3.5" />
+                        Copy Quiz Link
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => shareQuiz(q)}>
+                        <Share2 className="h-3.5 w-3.5" />
+                        Share Quiz
+                      </Button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

@@ -3,6 +3,7 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Users,
+  UserX,
   Layers,
   FileQuestion,
   BookOpenCheck,
@@ -35,6 +36,7 @@ export function AdminLayout() {
   const navItems = [
     { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
     { to: '/admin/students', label: 'Students', icon: Users },
+    { to: '/admin/removed-students', label: 'Removed Students', icon: UserX },
     { to: '/admin/classes', label: 'Classes & Sections', icon: Layers },
     { to: '/admin/quizzes', label: 'Quizzes', icon: BookOpenCheck },
     { to: '/admin/question-bank', label: 'Question Bank', icon: FileQuestion },

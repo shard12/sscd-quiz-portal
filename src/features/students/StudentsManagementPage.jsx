@@ -60,8 +60,9 @@ export function StudentsManagementPage() {
   const [csvOpen, setCsvOpen] = useState(false);
   const [csvPreview, setCsvPreview] = useState(null);
 
-  // Delete confirmation
+  // Remove (soft-archive) confirmation
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [removeReason, setRemoveReason] = useState('');
 
   const loadAll = async () => {
     setLoading(true);
@@ -149,10 +150,19 @@ export function StudentsManagementPage() {
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
-    const updated = await api.deleteStudent(deleteTarget.id, user);
-    setStudents(updated);
-    setDeleteTarget(null);
-    toast({ title: 'Student removed', variant: 'info' });
+    try {
+      const updated = await api.archiveStudent(deleteTarget.id, removeReason, user);
+      setStudents(updated);
+      toast({
+        title: 'Student moved to Removed Students',
+        description: `${deleteTarget.full_name} (${deleteTarget.usn}) archived. Historical quiz attempts and results are preserved.`,
+        variant: 'info',
+      });
+      setDeleteTarget(null);
+      setRemoveReason('');
+    } catch (err) {
+      toast({ title: 'Could not remove student', description: err.message, variant: 'error' });
+    }
   };
 
   const handleCsvFile = async (e) => {
@@ -541,21 +551,46 @@ export function StudentsManagementPage() {
         </div>
       </Modal>
 
-      {/* Delete Confirmation */}
+      {/* Remove Student (Soft-Archive) Confirmation */}
       <Modal
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        title="Confirm Student Deletion"
+        onClose={() => {
+          setDeleteTarget(null);
+          setRemoveReason('');
+        }}
+        title="Remove Student from Active Roster"
+        subtitle="Preserves student record, quiz attempts, and historical results"
         footer={
           <>
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
-            <Button variant="destructive" onClick={handleDelete}>Delete Student</Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setDeleteTarget(null);
+                setRemoveReason('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button variant="warning" onClick={handleDelete}>Remove Student</Button>
           </>
         }
       >
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Are you sure you want to remove <strong>{deleteTarget?.full_name}</strong> ({deleteTarget?.usn}) from the roster?
-        </p>
+        <div className="space-y-3 text-sm">
+          <p className="text-slate-600 dark:text-slate-300">
+            Are you sure you want to remove <strong>{deleteTarget?.full_name}</strong> ({deleteTarget?.usn})
+            from the active roster? They will be moved to <strong>Removed Students</strong> and can be
+            restored anytime.
+          </p>
+          <div>
+            <Label htmlFor="remove-reason">Removal Reason (Optional)</Label>
+            <Input
+              id="remove-reason"
+              value={removeReason}
+              onChange={(e) => setRemoveReason(e.target.value)}
+              placeholder="e.g. Transferred section, dropped course, graduated..."
+            />
+          </div>
+        </div>
       </Modal>
     </div>
   );

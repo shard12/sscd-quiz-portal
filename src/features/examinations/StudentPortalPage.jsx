@@ -6,11 +6,12 @@ import {
   Award,
   Clock,
   Megaphone,
-  CheckCircle2,
   Trophy,
   Eye,
   PlayCircle,
   UserCheck,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
@@ -30,6 +31,14 @@ export function StudentPortalPage() {
 
   const [classes, setClasses] = useState([]);
   const [sections, setSections] = useState([]);
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState('');
+
+  // Auth mode: 'login' | 'activate' | 'reset' | 'roster' (sandbox/quick)
+  const [authMode, setAuthMode] = useState(api.isSandbox ? 'roster' : 'login');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [resetMessage, setResetMessage] = useState('');
 
   // Student verification form (pre-filled ONLY in local sandbox mode)
   const [form, setForm] = useState({
@@ -46,16 +55,33 @@ export function StudentPortalPage() {
   const [reviewDetail, setReviewDetail] = useState(null);
   const [leaderboard, setLeaderboard] = useState(null);
 
+  const loadClassesAndSections = async () => {
+    setOptionsLoading(true);
+    setOptionsError('');
+    try {
+      const cs = await api.getClassesAndSections({ includeInactive: false });
+      setClasses(cs.classes || []);
+      setSections(cs.sections || []);
+      setForm((prev) => {
+        const classValid = prev.classId && (cs.classes || []).some((c) => c.id === prev.classId);
+        const nextClassId = classValid ? prev.classId : (cs.classes?.[0]?.id || '');
+        const matchingSecs = (cs.sections || []).filter((s) => s.class_id === nextClassId);
+        const secValid = prev.sectionId && matchingSecs.some((s) => s.id === prev.sectionId);
+        return {
+          ...prev,
+          classId: nextClassId,
+          sectionId: secValid ? prev.sectionId : (matchingSecs[0]?.id || ''),
+        };
+      });
+    } catch (err) {
+      setOptionsError(err.message || 'Unable to load classes and sections.');
+    } finally {
+      setOptionsLoading(false);
+    }
+  };
+
   useEffect(() => {
-    api.getClassesAndSections().then((cs) => {
-      setClasses(cs.classes);
-      setSections(cs.sections);
-      if (!form.classId && cs.classes[0]) {
-        const cid = cs.classes[0].id;
-        const sid = cs.sections.find((s) => s.class_id === cid)?.id || '';
-        setForm((f) => ({ ...f, classId: cid, sectionId: sid }));
-      }
-    });
+    loadClassesAndSections();
   }, []);
 
   const refreshPortal = async (credentials) => {
@@ -65,16 +91,28 @@ export function StudentPortalPage() {
     return data;
   };
 
+  const afterStudentAuth = (data) => {
+    setPortalData(data);
+    saveStudentSession(data);
+    const pendingCode = sessionStorage.getItem('sscd_pending_quiz_code');
+    if (pendingCode) {
+      sessionStorage.removeItem('sscd_pending_quiz_code');
+      navigate(`/quiz/${pendingCode}`);
+      return;
+    }
+    toast({
+      title: `Welcome, ${data.student.full_name}`,
+      description: `${data.student.usn} • ${data.student.section_name}`,
+      variant: 'success',
+    });
+  };
+
   const handleVerifyStudent = async (e) => {
     e.preventDefault();
     setLoading(true);
     try {
       const data = await refreshPortal(form);
-      toast({
-        title: `Welcome, ${data.student.full_name}`,
-        description: `${data.student.usn} • ${data.student.section_name}`,
-        variant: 'success',
-      });
+      afterStudentAuth(data);
     } catch (err) {
       toast({ title: 'Roster Verification Failed', description: err.message, variant: 'error' });
     } finally {
@@ -82,9 +120,59 @@ export function StudentPortalPage() {
     }
   };
 
-  const handleEnterQuiz = async (e) => {
+  const handleStudentLogin = async (e) => {
     e.preventDefault();
-    if (!accessCode.trim()) {
+    setLoading(true);
+    try {
+      const data = await api.loginStudentAccount({ email: authEmail, password: authPassword });
+      afterStudentAuth(data);
+    } catch (err) {
+      toast({ title: 'Sign In Failed', description: err.message, variant: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleActivateStudent = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      const res = await api.activateStudentAccount({
+        ...form,
+        email: authEmail,
+        password: authPassword,
+      });
+      if (res?.needsEmailConfirmation) {
+        toast({ title: 'Confirm Your Email', description: res.message, variant: 'info' });
+        setAuthMode('login');
+      } else {
+        afterStudentAuth(res);
+      }
+    } catch (err) {
+      toast({ title: 'Activation Failed', description: err.message, variant: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    setResetMessage('');
+    setLoading(true);
+    try {
+      const res = await api.resetStudentPassword({ email: authEmail });
+      setResetMessage(res.message);
+      toast({ title: 'Reset Request Sent', description: res.message, variant: 'success' });
+    } catch (err) {
+      toast({ title: 'Reset Failed', description: err.message, variant: 'error' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const startQuizByCode = async (code) => {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
       toast({ title: 'Enter the Quiz Access Code', variant: 'warning' });
       return;
     }
@@ -101,7 +189,7 @@ export function StudentPortalPage() {
         usn: stu.usn,
         classId: stu.class_id,
         sectionId: stu.section_id,
-        accessCode: accessCode.trim(),
+        accessCode: cleanCode,
       });
       sessionStorage.setItem('sscd_active_exam_payload', JSON.stringify(examPayload));
       navigate(`/student/exam/${examPayload.attempt.id}`);
@@ -110,6 +198,11 @@ export function StudentPortalPage() {
     } finally {
       setJoining(false);
     }
+  };
+
+  const handleEnterQuiz = async (e) => {
+    e.preventDefault();
+    await startQuizByCode(accessCode);
   };
 
   const handleDownloadResultPdf = async (attemptId) => {
@@ -164,82 +257,245 @@ export function StudentPortalPage() {
 
   const availableSections = sections.filter((s) => s.class_id === form.classId);
 
-  // If not yet verified, show Student Verification Gate
+  // If not yet authenticated/verified, show Student Authentication Gate
   if (!portalData) {
+    const classAndSectionFields = (
+      <div className="space-y-2">
+        {optionsError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {optionsError}
+            </span>
+            <Button type="button" size="sm" variant="outline" onClick={loadClassesAndSections}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="stu-cls">Class *</Label>
+            <Select
+              id="stu-cls"
+              value={form.classId}
+              disabled={optionsLoading || classes.length === 0}
+              onChange={(e) => {
+                const cid = e.target.value;
+                const firstSec = sections.find((s) => s.class_id === cid)?.id || '';
+                setForm({ ...form, classId: cid, sectionId: firstSec });
+              }}
+              required
+            >
+              {optionsLoading ? (
+                <option value="">Loading classes...</option>
+              ) : classes.length === 0 ? (
+                <option value="">No active classes available</option>
+              ) : (
+                classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)
+              )}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="stu-sec">Section *</Label>
+            <Select
+              id="stu-sec"
+              value={form.sectionId}
+              disabled={optionsLoading || availableSections.length === 0}
+              onChange={(e) => setForm({ ...form, sectionId: e.target.value })}
+              required
+            >
+              {optionsLoading ? (
+                <option value="">Loading sections...</option>
+              ) : availableSections.length === 0 ? (
+                <option value="">No active sections for this class</option>
+              ) : (
+                availableSections.map((s) => <option key={s.id} value={s.id}>{s.code}</option>)
+              )}
+            </Select>
+          </div>
+        </div>
+      </div>
+    );
+
+    const tabs = [
+      { id: 'login', label: 'Sign In' },
+      { id: 'activate', label: 'Activate Account' },
+      { id: 'reset', label: 'Reset Password' },
+      ...(api.isSandbox ? [{ id: 'roster', label: 'Quick Roster' }] : []),
+    ];
+
     return (
       <div className="mx-auto max-w-xl py-4">
         <Card className="shadow-md">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg">
               <UserCheck className="h-5 w-5 text-navy-700 dark:text-navy-300" />
-              Student Examination Portal Entry
+              Student Examination Portal
             </CardTitle>
             <CardDescription>
-              Verify your Sharnbasva University roster details to view assigned SSCD quizzes and results
+              Sign in with your activated account or activate your first-time access using your USN and university roster details.
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <form onSubmit={handleVerifyStudent} className="space-y-4">
-              <div>
-                <Label htmlFor="stu-fullname">Full Name (as per roster) *</Label>
-                <Input
-                  id="stu-fullname"
-                  value={form.fullName}
-                  onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                  placeholder="e.g. Aarav Kulkarni"
-                  required
-                />
-              </div>
-              <div>
-                <Label htmlFor="stu-usn">USN (University Seat Number) *</Label>
-                <Input
-                  id="stu-usn"
-                  value={form.usn}
-                  onChange={(e) => setForm({ ...form, usn: e.target.value.toUpperCase() })}
-                  placeholder="e.g. 3SG24CS001"
-                  required
-                />
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+              {tabs.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => { setAuthMode(t.id); setResetMessage(''); }}
+                  className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                    authMode === t.id
+                      ? 'bg-white text-navy-900 shadow-sm dark:bg-slate-900 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {authMode === 'login' && (
+              <form onSubmit={handleStudentLogin} className="space-y-4">
                 <div>
-                  <Label htmlFor="stu-cls">Class *</Label>
-                  <Select
-                    id="stu-cls"
-                    value={form.classId}
-                    onChange={(e) => {
-                      const cid = e.target.value;
-                      const firstSec = sections.find((s) => s.class_id === cid)?.id || '';
-                      setForm({ ...form, classId: cid, sectionId: firstSec });
-                    }}
-                  >
-                    {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </Select>
+                  <Label htmlFor="stu-login-email">Registered Email *</Label>
+                  <Input
+                    id="stu-login-email"
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="you@sharnbasvauniversity.edu.in"
+                    required
+                  />
                 </div>
                 <div>
-                  <Label htmlFor="stu-sec">Section *</Label>
-                  <Select
-                    id="stu-sec"
-                    value={form.sectionId}
-                    onChange={(e) => setForm({ ...form, sectionId: e.target.value })}
-                  >
-                    {availableSections.map((s) => <option key={s.id} value={s.id}>{s.code}</option>)}
-                  </Select>
+                  <Label htmlFor="stu-login-pass">Password *</Label>
+                  <Input
+                    id="stu-login-pass"
+                    type="password"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="••••••••"
+                    required
+                  />
                 </div>
-              </div>
+                <Button type="submit" className="w-full" disabled={loading}>
+                  {loading ? 'Signing in...' : 'Sign In to Student Dashboard'}
+                </Button>
+              </form>
+            )}
 
-              <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? 'Verifying Roster...' : 'Access Student Dashboard'}
-              </Button>
-
-              {api.isSandbox && (
-                <div className="rounded-lg border border-navy-200 bg-navy-50/70 p-3 text-xs text-navy-900 dark:border-navy-800 dark:bg-navy-950/50 dark:text-navy-200">
-                  <p className="font-semibold">Sandbox Demo Student Pre-filled:</p>
-                  <p className="mt-1">
-                    <code>Aarav Kulkarni</code> • USN: <code>3SG24CS001</code> • <code>CSE 5A</code> • Active Quiz Code: <code>SSCD-LIVE5</code>
-                  </p>
+            {authMode === 'activate' && (
+              <form onSubmit={handleActivateStudent} className="space-y-4">
+                <div>
+                  <Label htmlFor="act-fullname">Full Name (as per roster) *</Label>
+                  <Input
+                    id="act-fullname"
+                    value={form.fullName}
+                    onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                    placeholder="Enter exact full name"
+                    required
+                  />
                 </div>
-              )}
-            </form>
+                <div>
+                  <Label htmlFor="act-usn">USN (University Seat Number) *</Label>
+                  <Input
+                    id="act-usn"
+                    value={form.usn}
+                    onChange={(e) => setForm({ ...form, usn: e.target.value.toUpperCase() })}
+                    placeholder="e.g. 3SG24CS001"
+                    required
+                  />
+                </div>
+                {classAndSectionFields}
+                <div>
+                  <Label htmlFor="act-email">Email Address *</Label>
+                  <Input
+                    id="act-email"
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="you@sharnbasvauniversity.edu.in"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="act-pass">Create Password (min 6 chars) *</Label>
+                  <Input
+                    id="act-pass"
+                    type="password"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Choose a strong password"
+                    required
+                  />
+                </div>
+                <Button type="submit" className="w-full" disabled={loading || optionsLoading}>
+                  {loading ? 'Activating Account...' : 'Verify Roster & Activate Account'}
+                </Button>
+              </form>
+            )}
+
+            {authMode === 'reset' && (
+              <form onSubmit={handleResetPassword} className="space-y-4">
+                <div>
+                  <Label htmlFor="reset-email">Registered Email *</Label>
+                  <Input
+                    id="reset-email"
+                    type="email"
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="you@sharnbasvauniversity.edu.in"
+                    required
+                  />
+                </div>
+                {resetMessage && (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+                    {resetMessage}
+                  </div>
+                )}
+                <Button type="submit" className="w-full" disabled={loading}>
+                  {loading ? 'Sending...' : 'Send Password Reset Link'}
+                </Button>
+              </form>
+            )}
+
+            {authMode === 'roster' && (
+              <form onSubmit={handleVerifyStudent} className="space-y-4">
+                <div>
+                  <Label htmlFor="stu-fullname">Full Name (as per roster) *</Label>
+                  <Input
+                    id="stu-fullname"
+                    value={form.fullName}
+                    onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                    placeholder="e.g. Aarav Kulkarni"
+                    required
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="stu-usn">USN (University Seat Number) *</Label>
+                  <Input
+                    id="stu-usn"
+                    value={form.usn}
+                    onChange={(e) => setForm({ ...form, usn: e.target.value.toUpperCase() })}
+                    placeholder="e.g. 3SG24CS001"
+                    required
+                  />
+                </div>
+                {classAndSectionFields}
+                <Button type="submit" className="w-full" disabled={loading || optionsLoading}>
+                  {loading ? 'Verifying Roster...' : 'Access Student Dashboard'}
+                </Button>
+                {api.isSandbox && (
+                  <div className="rounded-lg border border-navy-200 bg-navy-50/70 p-3 text-xs text-navy-900 dark:border-navy-800 dark:bg-navy-950/50 dark:text-navy-200">
+                    <p className="font-semibold">Sandbox Demo Student Pre-filled:</p>
+                    <p className="mt-1">
+                      <code>Aarav Kulkarni</code> • USN: <code>3SG24CS001</code> • <code>CSE 5A</code> • Active Quiz Code: <code>SSCD-LIVE5</code>
+                    </p>
+                  </div>
+                )}
+              </form>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -366,7 +622,20 @@ export function StudentPortalPage() {
                   </div>
                   <h4 className="font-semibold text-navy-900 dark:text-white">{q.title}</h4>
                   <p className="text-xs text-slate-500">{q.description}</p>
-                  <p className="text-[11px] text-slate-400">Closes: {formatDateTime(q.end_time)}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <p className="text-[11px] text-slate-400">Closes: {formatDateTime(q.end_time)}</p>
+                    {q.status === 'active' && q.access_code && (
+                      <Button
+                        size="sm"
+                        variant="success"
+                        disabled={joining}
+                        onClick={() => startQuizByCode(q.access_code)}
+                      >
+                        <PlayCircle className="h-3.5 w-3.5" />
+                        Start Quiz
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))
             )}

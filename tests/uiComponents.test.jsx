@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import App from '@/App';
 
 describe('UI Integration Tests', () => {
@@ -24,7 +24,7 @@ describe('UI Integration Tests', () => {
     fireEvent.click(submitBtn);
 
     expect(await screen.findByText(/Examination Control Dashboard/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Registered Students/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Active Students/i).length).toBeGreaterThan(0);
   });
 
   it('allows verified student to enter Student Portal and see assigned quizzes', async () => {
@@ -32,6 +32,7 @@ describe('UI Integration Tests', () => {
     render(<App />);
 
     const accessBtn = screen.getByRole('button', { name: /Access Student Dashboard/i });
+    await waitFor(() => expect(accessBtn).not.toBeDisabled());
     fireEvent.click(accessBtn);
 
     expect(await screen.findByText(/My Quiz History & Released Score Cards/i)).toBeInTheDocument();
