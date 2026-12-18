@@ -23,10 +23,10 @@ DECLARE
   v_actor_name TEXT := 'Staff';
   v_actor_role TEXT := 'teacher';
 BEGIN
-  IF NOT public.is_teacher_or_admin() THEN
+  IF NOT public.is_admin() THEN
     RETURN jsonb_build_object(
       'ok', FALSE,
-      'error', 'Unauthorized: Only active teachers or administrators can delete sections.'
+      'error', 'Unauthorized: Only active administrators can delete sections.'
     );
   END IF;
 
@@ -118,3 +118,6 @@ $$;
 
 REVOKE ALL ON FUNCTION public.admin_delete_section_with_reassignment(UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_delete_section_with_reassignment(UUID, UUID) TO authenticated;
+
+-- Reload PostgREST schema cache so the new RPC is immediately callable via API
+NOTIFY pgrst, 'reload schema';
