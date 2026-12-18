@@ -1,0 +1,3 @@
+# Minimal Supabase configuration for Edge Functions
+[functions.bulk-create-teacher]
+verify_jwt = true

@@ -269,7 +269,25 @@ export const api = {
         if (initialPassword.length < 6) {
           throw new Error('Initial password must be at least 6 characters.');
         }
+
+        // Explicitly retrieve and verify the active admin JWT before invoking the Edge Function
+        const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+        if (sessionErr) {
+          throw new Error(`Session check failed: ${sessionErr.message}`);
+        }
+        let accessToken = sessionData?.session?.access_token;
+        if (!accessToken) {
+          const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+          if (refreshErr || !refreshed?.session?.access_token) {
+            throw new Error('Your admin session has expired. Please sign out and sign in again.');
+          }
+          accessToken = refreshed.session.access_token;
+        }
+
         const { data, error } = await supabase.functions.invoke('bulk-create-teacher', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
           body: {
             full_name: cleanName,
             employee_id: cleanEmpId,
@@ -280,12 +298,25 @@ export const api = {
           },
         });
         if (error) {
-          throw new Error(
-            `${error.message}. Ensure the "bulk-create-teacher" Supabase Edge Function is deployed (supabase functions deploy bulk-create-teacher) and Migration 008 has been executed.`
-          );
+          let detailMessage = error.message;
+          let stage = '';
+          let statusCode = '';
+          try {
+            if (error.context && typeof error.context.json === 'function') {
+              statusCode = error.context.status ? `HTTP ${error.context.status}` : '';
+              const errBody = await error.context.json();
+              if (errBody?.error) detailMessage = errBody.error;
+              if (errBody?.stage) stage = ` [${errBody.stage}]`;
+            }
+          } catch {
+            // Keep original error message if response body is not JSON
+          }
+          const prefix = statusCode ? `${statusCode}${stage}: ` : '';
+          throw new Error(`${prefix}${detailMessage}`);
         }
         if (!data?.ok) {
-          throw new Error(data?.error || 'Failed to create staff account.');
+          const stage = data?.stage ? ` [${data.stage}]` : '';
+          throw new Error(`${data?.error || 'Failed to create staff account.'}${stage}`);
         }
       }
       return this.getStaffProfiles();
