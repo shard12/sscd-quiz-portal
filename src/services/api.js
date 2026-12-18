@@ -347,19 +347,95 @@ export const api = {
     return { classes: store.classes, sections: store.sections };
   },
 
-  async deleteSection(id, actor) {
+  async deleteSection(id, targetSectionIdOrActor = null, maybeActor = null) {
+    // Support both deleteSection(id, actor) and deleteSection(id, targetSectionId, actor)
+    const isObjectActor =
+      targetSectionIdOrActor && typeof targetSectionIdOrActor === 'object';
+    const targetSectionId = isObjectActor ? null : (targetSectionIdOrActor || null);
+    const actor = isObjectActor ? targetSectionIdOrActor : maybeActor;
+
     if (isSupabaseConfigured && supabase) {
-      const { error } = await supabase.from('sections').delete().eq('id', id);
-      if (error) throw new Error(error.message);
-      return this.getClassesAndSections();
+      const { data, error } = await supabase.rpc('admin_delete_section_with_reassignment', {
+        p_section_id: id,
+        p_target_section_id: targetSectionId,
+      });
+      if (error) {
+        throw new Error(error.message || 'Failed to delete section.');
+      }
+      if (!data?.ok) {
+        throw new Error(data?.error || 'Could not delete section.');
+      }
+      const [cs, stuList] = await Promise.all([
+        this.getClassesAndSections(),
+        this.getStudents(),
+      ]);
+      return {
+        classes: cs.classes,
+        sections: cs.sections,
+        students: stuList,
+        summary: data,
+      };
     }
+
     const store = loadStore();
-    const hasStudents = store.students.some((s) => s.section_id === id);
-    if (hasStudents) throw new Error('Cannot delete section with enrolled students. Reassign students first.');
+    const sourceSection = store.sections.find((s) => s.id === id);
+    if (!sourceSection) throw new Error('Section not found.');
+
+    const affectedStudents = store.students.filter((s) => s.section_id === id);
+    let targetSection = null;
+
+    if (affectedStudents.length > 0) {
+      if (!targetSectionId) {
+        throw new Error(
+          `Cannot delete section ${sourceSection.code}: ${affectedStudents.length} student(s) are still assigned. Please select a target section to reassign them first.`
+        );
+      }
+      if (targetSectionId === id) {
+        throw new Error('Target section must be different from the section being deleted.');
+      }
+      targetSection = store.sections.find((s) => s.id === targetSectionId);
+      if (!targetSection) {
+        throw new Error('Selected target section does not exist.');
+      }
+
+      // Atomically reassign all affected students (never delete students)
+      store.students = store.students.map((s) =>
+        s.section_id === id
+          ? { ...s, section_id: targetSection.id, class_id: targetSection.class_id }
+          : s
+      );
+    }
+
+    // Remove quiz assignments referencing the deleted section (matches ON DELETE CASCADE)
+    store.quiz_assignments = store.quiz_assignments.filter((qa) => qa.section_id !== id);
     store.sections = store.sections.filter((s) => s.id !== id);
-    logAudit(store, actor, 'SECTION_DELETED', 'section', id);
+
+    logAudit(
+      store,
+      actor,
+      affectedStudents.length > 0 ? 'SECTION_DELETED_WITH_REASSIGNMENT' : 'SECTION_DELETED',
+      'section',
+      id,
+      {
+        deleted_section_code: sourceSection.code,
+        reassigned_student_count: affectedStudents.length,
+        target_section_code: targetSection?.code || null,
+      }
+    );
     saveStore(store);
-    return { classes: store.classes, sections: store.sections };
+
+    return {
+      classes: store.classes,
+      sections: store.sections,
+      students: store.students.map((s) => enrichStudent(store, s)),
+      summary: {
+        ok: true,
+        deleted_section_id: id,
+        deleted_section_code: sourceSection.code,
+        reassigned_count: affectedStudents.length,
+        target_section_code: targetSection?.code || null,
+      },
+    };
   },
 
   // -------------------- STUDENTS --------------------

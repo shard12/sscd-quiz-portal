@@ -28,6 +28,15 @@ export function ClassesSectionsPage() {
   const [reassignStu, setReassignStu] = useState(null);
   const [targetSectionId, setTargetSectionId] = useState('');
 
+  // Delete section confirmation + reassignment modal
+  const [deleteSecModal, setDeleteSecModal] = useState({
+    open: false,
+    section: null,
+    affectedCount: 0,
+    targetSectionId: '',
+    loading: false,
+  });
+
   const loadData = async () => {
     const [cs, stuList] = await Promise.all([api.getClassesAndSections(), api.getStudents()]);
     setClasses(cs.classes);
@@ -94,13 +103,66 @@ export function ClassesSectionsPage() {
     }
   };
 
-  const handleDeleteSection = async (id) => {
+  const openDeleteSectionModal = (section) => {
+    const affectedCount = students.filter((s) => s.section_id === section.id).length;
+    const otherSections = sections.filter((s) => s.id !== section.id);
+    setDeleteSecModal({
+      open: true,
+      section,
+      affectedCount,
+      targetSectionId: otherSections[0]?.id || '',
+      loading: false,
+    });
+  };
+
+  const handleConfirmDeleteSection = async () => {
+    const { section, affectedCount, targetSectionId: destId } = deleteSecModal;
+    if (!section) return;
+
+    if (affectedCount > 0 && !destId) {
+      toast({
+        title: 'Target section required',
+        description: 'Select an existing section to reassign affected students before deleting.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    setDeleteSecModal((prev) => ({ ...prev, loading: true }));
     try {
-      const res = await api.deleteSection(id, user);
+      const res = await api.deleteSection(
+        section.id,
+        affectedCount > 0 ? destId : null,
+        user
+      );
       setClasses(res.classes);
       setSections(res.sections);
-      toast({ title: 'Section deleted', variant: 'info' });
+      if (res.students) {
+        setStudents(res.students);
+      }
+      if (selectedSectionId === section.id) {
+        setSelectedSectionId('all');
+      }
+      setDeleteSecModal({
+        open: false,
+        section: null,
+        affectedCount: 0,
+        targetSectionId: '',
+        loading: false,
+      });
+
+      const reassignedCount = res.summary?.reassigned_count ?? affectedCount;
+      const targetCode = res.summary?.target_section_code;
+      toast({
+        title: `Section ${section.code} deleted`,
+        description:
+          reassignedCount > 0
+            ? `${reassignedCount} student(s) safely reassigned to ${targetCode}.`
+            : 'The empty section was removed.',
+        variant: 'success',
+      });
     } catch (err) {
+      setDeleteSecModal((prev) => ({ ...prev, loading: false }));
       toast({ title: 'Cannot delete section', description: err.message, variant: 'error' });
     }
   };
@@ -262,7 +324,7 @@ export function ClassesSectionsPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteSection(sec.id)}
+                              onClick={() => openDeleteSectionModal(sec)}
                               className="rounded p-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50"
                               title="Delete section"
                             >
@@ -461,6 +523,96 @@ export function ClassesSectionsPage() {
               ))}
             </Select>
           </div>
+        </div>
+      </Modal>
+
+      {/* Safe Delete Section Modal (with Transactional Student Reassignment) */}
+      <Modal
+        open={deleteSecModal.open}
+        onClose={() => !deleteSecModal.loading && setDeleteSecModal({ ...deleteSecModal, open: false })}
+        title={`Delete Section ${deleteSecModal.section?.code || ''}`}
+        subtitle={
+          deleteSecModal.affectedCount > 0
+            ? `${deleteSecModal.affectedCount} student(s) are currently assigned to this section`
+            : 'No students are currently assigned to this section'
+        }
+        footer={
+          <>
+            <Button
+              variant="outline"
+              disabled={deleteSecModal.loading}
+              onClick={() => setDeleteSecModal({ ...deleteSecModal, open: false })}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={
+                deleteSecModal.loading ||
+                (deleteSecModal.affectedCount > 0 && !deleteSecModal.targetSectionId)
+              }
+              onClick={handleConfirmDeleteSection}
+            >
+              {deleteSecModal.loading
+                ? 'Processing...'
+                : deleteSecModal.affectedCount > 0
+                  ? 'Reassign & Delete Section'
+                  : 'Delete Section'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-sm">
+          {deleteSecModal.affectedCount > 0 ? (
+            <>
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                <strong>{deleteSecModal.affectedCount} student(s)</strong> in{' '}
+                <strong>{deleteSecModal.section?.code}</strong> will be safely reassigned in a single
+                database transaction before the section is deleted.{' '}
+                <strong>No student records, attempts, or results will be deleted.</strong>
+              </div>
+
+              {sections.filter((s) => s.id !== deleteSecModal.section?.id).length > 0 ? (
+                <div>
+                  <Label htmlFor="delete-sec-target">Reassign Students To *</Label>
+                  <Select
+                    id="delete-sec-target"
+                    value={deleteSecModal.targetSectionId}
+                    onChange={(e) =>
+                      setDeleteSecModal((prev) => ({ ...prev, targetSectionId: e.target.value }))
+                    }
+                  >
+                    <option value="">Select destination section...</option>
+                    {sections
+                      .filter((s) => s.id !== deleteSecModal.section?.id)
+                      .map((s) => {
+                        const cls = classes.find((c) => c.id === s.class_id);
+                        return (
+                          <option key={s.id} value={s.id}>
+                            {s.code} {cls ? `(${cls.name})` : ''}
+                          </option>
+                        );
+                      })}
+                  </Select>
+                  <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    Note: Moving students to an &ldquo;Unassigned&rdquo; state is not available because the
+                    database schema requires every student to belong to a valid section
+                    (<code>students.section_id NOT NULL</code>).
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                  There are no other sections to reassign these students to. Please create another section
+                  first before deleting <strong>{deleteSecModal.section?.code}</strong>.
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-slate-600 dark:text-slate-300">
+              Section <strong>{deleteSecModal.section?.code}</strong> has <strong>0</strong> students
+              assigned. Are you sure you want to delete it?
+            </p>
+          )}
         </div>
       </Modal>
     </div>
