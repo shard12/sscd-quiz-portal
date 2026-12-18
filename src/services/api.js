@@ -83,9 +83,33 @@ export const api = {
   },
 
   // -------------------- AUTHENTICATION --------------------
-  async loginStaff({ email, password, expectedRole }) {
+  async loginStaff({ identifier, email, password, expectedRole }) {
+    const loginId = String(identifier || email || '').trim();
+    if (!loginId) throw new Error('Employee ID is required.');
+
     if (isSupabaseConfigured && supabase) {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      let authEmail = loginId;
+
+      // Resolve Employee ID (or legacy email) to internal Supabase auth email
+      const { data: resolved, error: resolveErr } = await supabase.rpc(
+        'resolve_staff_login_email',
+        { p_identifier: loginId }
+      );
+      if (!resolveErr && resolved) {
+        if (!resolved.ok) {
+          throw new Error(resolved.error || 'Staff account not found for this Employee ID.');
+        }
+        authEmail = resolved.auth_email;
+      } else if (!loginId.includes('@')) {
+        throw new Error(
+          `Employee ID login requires migration 008 to be run in Supabase (${resolveErr?.message || 'RPC unavailable'}).`
+        );
+      }
+
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: authEmail,
+        password,
+      });
       if (error) throw new Error(error.message);
       const { data: profile, error: profErr } = await supabase
         .from('profiles')
@@ -110,10 +134,14 @@ export const api = {
     }
 
     const store = loadStore();
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const profile = store.profiles.find((p) => p.email.toLowerCase() === cleanEmail);
+    const cleanId = loginId.toLowerCase();
+    const profile = store.profiles.find(
+      (p) =>
+        (p.employee_id && p.employee_id.trim().toLowerCase() === cleanId) ||
+        (p.email && p.email.toLowerCase() === cleanId)
+    );
     if (!profile) {
-      throw new Error('Account not found. Try admin@sharnbasvauniversity.edu.in or teacher@sharnbasvauniversity.edu.in');
+      throw new Error('Staff account not found. Try Employee ID SU-CSE-104 (teacher) or SU-ADM-001 (admin).');
     }
     if (!profile.is_active) throw new Error('This staff account is suspended.');
     if (!password || String(password).length < 4) {
@@ -122,9 +150,20 @@ export const api = {
     if (expectedRole === 'admin' && profile.role !== 'admin') {
       throw new Error('Administrator privileges required for Admin login.');
     }
-    logAudit(store, profile, 'STAFF_LOGIN', 'profile', profile.id, { email: profile.email });
+    logAudit(store, profile, 'STAFF_LOGIN', 'profile', profile.id, { employee_id: profile.employee_id });
     saveStore(store);
     return profile;
+  },
+
+  async changeStaffPassword(newPassword) {
+    if (!newPassword || String(newPassword).length < 6) {
+      throw new Error('New password must be at least 6 characters.');
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw new Error(error.message);
+    }
+    return { ok: true };
   },
 
   async logoutStaff() {
@@ -206,51 +245,91 @@ export const api = {
   },
 
   async upsertStaffProfile(payload, actor) {
+    const cleanEmpId = String(payload.employee_id || '').trim().toUpperCase();
+    const cleanName = String(payload.full_name || '').trim();
+    if (!cleanName || !cleanEmpId) {
+      throw new Error('Full Name and Employee ID are required.');
+    }
+
     if (isSupabaseConfigured && supabase) {
       if (payload.id) {
         const { error } = await supabase
           .from('profiles')
           .update({
-            full_name: payload.full_name,
-            role: payload.role,
-            department: payload.department,
-            employee_id: payload.employee_id || null,
+            full_name: cleanName,
+            role: payload.role === 'admin' ? 'admin' : 'teacher',
+            department: payload.department || 'Computer Science & Engineering',
+            employee_id: cleanEmpId,
             is_active: Boolean(payload.is_active),
           })
           .eq('id', payload.id);
         if (error) throw new Error(error.message);
       } else {
+        const initialPassword = String(payload.password || '').trim();
+        if (initialPassword.length < 6) {
+          throw new Error('Initial password must be at least 6 characters.');
+        }
         const { data, error } = await supabase.functions.invoke('bulk-create-teacher', {
           body: {
-            email: payload.email,
-            password: payload.password || 'SscdTeacher@2026',
-            full_name: payload.full_name,
-            department: payload.department,
-            employee_id: payload.employee_id,
-            role: payload.role,
+            full_name: cleanName,
+            employee_id: cleanEmpId,
+            password: initialPassword,
+            department: payload.department || 'Computer Science & Engineering',
+            role: payload.role === 'admin' ? 'admin' : 'teacher',
+            is_active: payload.is_active !== false,
           },
         });
-        if (error || !data?.ok) {
-          throw new Error(error?.message || data?.error || 'Failed to provision teacher account via Edge Function.');
+        if (error) {
+          throw new Error(
+            `${error.message}. Ensure the "bulk-create-teacher" Supabase Edge Function is deployed (supabase functions deploy bulk-create-teacher) and Migration 008 has been executed.`
+          );
+        }
+        if (!data?.ok) {
+          throw new Error(data?.error || 'Failed to create staff account.');
         }
       }
       return this.getStaffProfiles();
     }
+
     const store = loadStore();
+    const dupEmp = store.profiles.find(
+      (p) =>
+        p.id !== payload.id &&
+        p.employee_id &&
+        p.employee_id.trim().toUpperCase() === cleanEmpId
+    );
+    if (dupEmp) {
+      throw new Error(`Duplicate Employee ID: "${cleanEmpId}" is already assigned to ${dupEmp.full_name}.`);
+    }
+
     if (payload.id) {
-      store.profiles = store.profiles.map((p) => (p.id === payload.id ? { ...p, ...payload } : p));
-      logAudit(store, actor, 'TEACHER_UPDATED', 'profile', payload.id, { email: payload.email, role: payload.role });
+      store.profiles = store.profiles.map((p) =>
+        p.id === payload.id
+          ? {
+              ...p,
+              full_name: cleanName,
+              employee_id: cleanEmpId,
+              role: payload.role === 'admin' ? 'admin' : 'teacher',
+              department: payload.department || p.department,
+              is_active: Boolean(payload.is_active),
+            }
+          : p
+      );
+      logAudit(store, actor, 'STAFF_UPDATED', 'profile', payload.id, { employee_id: cleanEmpId, role: payload.role });
     } else {
-      const exists = store.profiles.some((p) => p.email.toLowerCase() === payload.email.toLowerCase());
-      if (exists) throw new Error('A staff account with this email already exists.');
+      const internalEmail = `${cleanEmpId.toLowerCase().replace(/[^a-z0-9_-]/g, '')}@staff.sscd.local`;
       const created = {
         id: generateId('prof'),
-        ...payload,
-        is_active: payload.is_active ?? true,
+        full_name: cleanName,
+        employee_id: cleanEmpId,
+        email: internalEmail,
+        role: payload.role === 'admin' ? 'admin' : 'teacher',
+        department: payload.department || 'Computer Science & Engineering',
+        is_active: payload.is_active !== false,
         created_at: new Date().toISOString(),
       };
       store.profiles.unshift(created);
-      logAudit(store, actor, 'TEACHER_CREATED', 'profile', created.id, { email: created.email, role: created.role });
+      logAudit(store, actor, 'STAFF_CREATED', 'profile', created.id, { employee_id: cleanEmpId, role: created.role });
     }
     saveStore(store);
     return store.profiles;

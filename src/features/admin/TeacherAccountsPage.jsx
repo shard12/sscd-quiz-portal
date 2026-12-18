@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { UserPlus, Trash2, Edit2, Shield } from 'lucide-react';
+import { UserPlus, Trash2, Edit2, Shield, KeyRound } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
@@ -9,12 +9,23 @@ import { Badge } from '@/components/ui/Badge';
 import { Input, Label, Select } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 
+const EMPTY_FORM = {
+  id: null,
+  full_name: '',
+  employee_id: '',
+  role: 'teacher',
+  department: 'Computer Science & Engineering',
+  password: '',
+  is_active: true,
+};
+
 export function TeacherAccountsPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [profiles, setProfiles] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState({ id: null, full_name: '', email: '', role: 'teacher', department: 'Computer Science & Engineering', employee_id: '', is_active: true });
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
 
   useEffect(() => {
     api.getStaffProfiles().then(setProfiles);
@@ -32,13 +43,20 @@ export function TeacherAccountsPage() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    setSaving(true);
     try {
       const updated = await api.upsertStaffProfile(form, user);
       setProfiles(updated);
       setModalOpen(false);
-      toast({ title: 'Faculty account saved', variant: 'success' });
+      toast({
+        title: form.id ? 'Staff account updated' : 'Teacher account created',
+        description: `${form.full_name} (${form.employee_id.toUpperCase()})`,
+        variant: 'success',
+      });
     } catch (err) {
-      toast({ title: 'Error', description: err.message, variant: 'error' });
+      toast({ title: 'Account Error', description: err.message, variant: 'error' });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -46,7 +64,7 @@ export function TeacherAccountsPage() {
     try {
       const updated = await api.deleteStaffProfile(id, user);
       setProfiles(updated);
-      toast({ title: 'Account deleted', variant: 'info' });
+      toast({ title: 'Account deactivated', variant: 'info' });
     } catch (err) {
       toast({ title: 'Action blocked', description: err.message, variant: 'error' });
     }
@@ -58,13 +76,13 @@ export function TeacherAccountsPage() {
         <div>
           <h2 className="text-2xl font-bold text-navy-900 dark:text-white">Teacher & Admin Accounts</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Manage faculty coordinators and role permissions
+            Create and manage faculty accounts using Employee ID (no official college email required)
           </p>
         </div>
         <Button
           size="sm"
           onClick={() => {
-            setForm({ id: null, full_name: '', email: '', role: 'teacher', department: 'Computer Science & Engineering', employee_id: '', is_active: true });
+            setForm(EMPTY_FORM);
             setModalOpen(true);
           }}
         >
@@ -78,8 +96,7 @@ export function TeacherAccountsPage() {
           <table className="w-full text-left text-sm">
             <thead className="border-b bg-slate-50 text-xs font-semibold uppercase text-slate-600 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300">
               <tr>
-                <th className="px-4 py-3">Name</th>
-                <th className="px-4 py-3">Email</th>
+                <th className="px-4 py-3">Full Name</th>
                 <th className="px-4 py-3">Employee ID</th>
                 <th className="px-4 py-3">Department</th>
                 <th className="px-4 py-3">Role</th>
@@ -90,10 +107,9 @@ export function TeacherAccountsPage() {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {profiles.map((p) => (
                 <tr key={p.id}>
-                  <td className="px-4 py-3 font-medium">{p.full_name}</td>
-                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">{p.email}</td>
-                  <td className="px-4 py-3 font-mono text-xs">{p.employee_id || '—'}</td>
-                  <td className="px-4 py-3 text-xs">{p.department}</td>
+                  <td className="px-4 py-3 font-medium text-navy-900 dark:text-white">{p.full_name}</td>
+                  <td className="px-4 py-3 font-mono text-xs font-semibold">{p.employee_id || '—'}</td>
+                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">{p.department}</td>
                   <td className="px-4 py-3">
                     <Badge variant={p.role === 'admin' ? 'warning' : 'navy'}>
                       <Shield className="h-3 w-3" />
@@ -110,8 +126,17 @@ export function TeacherAccountsPage() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        title="Edit account"
                         onClick={() => {
-                          setForm({ ...p });
+                          setForm({
+                            id: p.id,
+                            full_name: p.full_name || '',
+                            employee_id: p.employee_id || '',
+                            role: p.role || 'teacher',
+                            department: p.department || 'Computer Science & Engineering',
+                            password: '',
+                            is_active: Boolean(p.is_active),
+                          });
                           setModalOpen(true);
                         }}
                       >
@@ -120,6 +145,7 @@ export function TeacherAccountsPage() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        title="Deactivate account"
                         className="text-red-600"
                         onClick={() => handleDelete(p.id)}
                       >
@@ -134,33 +160,81 @@ export function TeacherAccountsPage() {
         </div>
       </Card>
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={form.id ? 'Edit Staff Account' : 'Create Teacher Account'}>
+      <Modal
+        open={modalOpen}
+        onClose={() => !saving && setModalOpen(false)}
+        title={form.id ? 'Edit Staff Account' : 'Create Teacher Account'}
+        subtitle="Employee ID is the unique login identifier — no email required"
+      >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
-            <Label>Full Name *</Label>
-            <Input value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} required />
+            <Label htmlFor="staff-fullname">Full Name *</Label>
+            <Input
+              id="staff-fullname"
+              value={form.full_name}
+              onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+              placeholder="e.g. Prof. Ananya Deshmukh"
+              required
+            />
           </div>
-          <div>
-            <Label>University Email *</Label>
-            <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
-          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label>Role</Label>
-              <Select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+              <Label htmlFor="staff-empid">Employee ID *</Label>
+              <Input
+                id="staff-empid"
+                value={form.employee_id}
+                onChange={(e) => setForm({ ...form, employee_id: e.target.value.toUpperCase() })}
+                placeholder="SU-CSE-120"
+                className="font-mono"
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="staff-role">Role *</Label>
+              <Select
+                id="staff-role"
+                value={form.role}
+                onChange={(e) => setForm({ ...form, role: e.target.value })}
+              >
                 <option value="teacher">Teacher</option>
                 <option value="admin">Administrator</option>
               </Select>
             </div>
-            <div>
-              <Label>Employee ID</Label>
-              <Input value={form.employee_id || ''} onChange={(e) => setForm({ ...form, employee_id: e.target.value })} placeholder="SU-CSE-120" />
-            </div>
           </div>
+
           <div>
-            <Label>Department</Label>
-            <Input value={form.department || ''} onChange={(e) => setForm({ ...form, department: e.target.value })} />
+            <Label htmlFor="staff-dept">Department *</Label>
+            <Input
+              id="staff-dept"
+              value={form.department}
+              onChange={(e) => setForm({ ...form, department: e.target.value })}
+              required
+            />
           </div>
+
+          {!form.id && (
+            <div>
+              <Label htmlFor="staff-init-pass">Initial Password (min 6 chars) *</Label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                <Input
+                  id="staff-init-pass"
+                  type="password"
+                  value={form.password}
+                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  placeholder="Provision initial password"
+                  className="pl-9"
+                  minLength={6}
+                  required
+                />
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Share the Employee ID and initial password securely with the faculty member.
+              </p>
+            </div>
+          )}
+
           <label className="flex items-center gap-2 text-xs font-medium">
             <input
               type="checkbox"
@@ -169,9 +243,14 @@ export function TeacherAccountsPage() {
             />
             Account Active
           </label>
+
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setModalOpen(false)}>Cancel</Button>
-            <Button type="submit">Save Account</Button>
+            <Button variant="outline" disabled={saving} onClick={() => setModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : 'Save Account'}
+            </Button>
           </div>
         </form>
       </Modal>

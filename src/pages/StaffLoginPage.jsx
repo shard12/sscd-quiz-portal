@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
-import { Lock, Mail, ArrowLeft, ShieldCheck } from 'lucide-react';
+import { Lock, BadgeCheck, ArrowLeft, ShieldCheck } from 'lucide-react';
 import { UniversityBrand } from '@/components/UniversityBrand';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -11,7 +11,7 @@ import { useToast } from '@/contexts/ToastContext';
 import { api } from '@/services/api';
 
 const loginSchema = z.object({
-  email: z.string().email('Enter a valid university email address'),
+  identifier: z.string().min(2, 'Enter your Employee ID'),
   password: z.string().min(4, 'Password must be at least 4 characters'),
 });
 
@@ -20,7 +20,7 @@ export function StaffLoginPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const [email, setEmail] = useState(api.isSandbox ? 'teacher@sharnbasvauniversity.edu.in' : '');
+  const [identifier, setIdentifier] = useState(api.isSandbox ? 'SU-CSE-104' : '');
   const [password, setPassword] = useState(api.isSandbox ? 'sscd2026' : '');
   const [roleTab, setRoleTab] = useState('teacher');
   const [error, setError] = useState('');
@@ -30,7 +30,7 @@ export function StaffLoginPage() {
     e.preventDefault();
     setError('');
 
-    const parsed = loginSchema.safeParse({ email, password });
+    const parsed = loginSchema.safeParse({ identifier, password });
     if (!parsed.success) {
       setError(parsed.error.issues[0].message);
       return;
@@ -38,7 +38,7 @@ export function StaffLoginPage() {
 
     setLoading(true);
     try {
-      const profile = await loginStaff({ email, password, expectedRole: roleTab });
+      const profile = await loginStaff({ identifier, password, expectedRole: roleTab });
       toast({
         title: `Welcome, ${profile.full_name}`,
         description: `Signed in as ${profile.role.toUpperCase()}`,
@@ -57,10 +57,10 @@ export function StaffLoginPage() {
     setError('');
     if (!api.isSandbox) return;
     if (role === 'admin') {
-      setEmail('admin@sharnbasvauniversity.edu.in');
+      setIdentifier('SU-ADM-001');
       setPassword('admin2026');
     } else {
-      setEmail('teacher@sharnbasvauniversity.edu.in');
+      setIdentifier('SU-CSE-104');
       setPassword('sscd2026');
     }
   };
@@ -95,7 +95,7 @@ export function StaffLoginPage() {
               Faculty & Administrator Sign In
             </CardTitle>
             <CardDescription>
-              Role-protected portal for SSCD Quiz Activity management
+              Sign in with your Employee ID (or existing Admin account ID)
             </CardDescription>
           </CardHeader>
 
@@ -125,16 +125,16 @@ export function StaffLoginPage() {
 
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <Label htmlFor="staff-email">University Email</Label>
+                <Label htmlFor="staff-id">Employee ID</Label>
                 <div className="relative">
-                  <Mail className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                  <BadgeCheck className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
                   <Input
-                    id="staff-email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    id="staff-id"
+                    type="text"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
                     className="pl-9"
-                    placeholder="name@sharnbasvauniversity.edu.in"
+                    placeholder="e.g. SU-CSE-104"
                     required
                   />
                 </div>
@@ -164,12 +164,8 @@ export function StaffLoginPage() {
             {api.isSandbox && (
               <div className="rounded-lg border border-navy-200 bg-navy-50/70 p-3 text-[11px] text-navy-900 dark:border-navy-800 dark:bg-navy-950/50 dark:text-navy-200">
                 <p className="font-semibold">Local Sandbox Credentials Pre-filled</p>
-                <p className="mt-1">
-                  Teacher: <code>teacher@sharnbasvauniversity.edu.in</code>
-                </p>
-                <p>
-                  Admin: <code>admin@sharnbasvauniversity.edu.in</code>
-                </p>
+                <p className="mt-1">Teacher Employee ID: <code>SU-CSE-104</code></p>
+                <p>Admin Employee ID: <code>SU-ADM-001</code></p>
               </div>
             )}
           </CardContent>

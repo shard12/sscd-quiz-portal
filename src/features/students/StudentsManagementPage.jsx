@@ -295,7 +295,6 @@ export function StudentsManagementPage() {
                     <th className="px-4 py-3">Full Name</th>
                     <th className="px-4 py-3">Class</th>
                     <th className="px-4 py-3">Section</th>
-                    <th className="px-4 py-3">Email</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
@@ -311,7 +310,6 @@ export function StudentsManagementPage() {
                       <td className="px-4 py-3">
                         <Badge variant="navy">{stu.section_name}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">{stu.email || '—'}</td>
                       <td className="px-4 py-3">
                         <Badge
                           variant={
@@ -420,29 +418,17 @@ export function StudentsManagementPage() {
               </Select>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <Label htmlFor="stu-email">Email (Optional)</Label>
-              <Input
-                id="stu-email"
-                type="email"
-                value={formState.email}
-                onChange={(e) => setFormState({ ...formState, email: e.target.value })}
-                placeholder="student@sharnbasvauniversity.edu.in"
-              />
-            </div>
-            <div>
-              <Label htmlFor="stu-status">Registration Status</Label>
-              <Select
-                id="stu-status"
-                value={formState.registration_status}
-                onChange={(e) => setFormState({ ...formState, registration_status: e.target.value })}
-              >
-                <option value="registered">Registered</option>
-                <option value="pending">Pending</option>
-                <option value="suspended">Suspended</option>
-              </Select>
-            </div>
+          <div>
+            <Label htmlFor="stu-status">Registration Status</Label>
+            <Select
+              id="stu-status"
+              value={formState.registration_status}
+              onChange={(e) => setFormState({ ...formState, registration_status: e.target.value })}
+            >
+              <option value="registered">Registered</option>
+              <option value="pending">Pending</option>
+              <option value="suspended">Suspended</option>
+            </Select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setFormOpen(false)}>Cancel</Button>
