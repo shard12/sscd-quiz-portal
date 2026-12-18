@@ -45,13 +45,16 @@ export function AuthProvider({ children }) {
           if (active) setUser(null);
           return;
         }
-        const { data: profile } = await supabase
+        const { data: profile, error: profErr } = await supabase
           .from('profiles')
           .select('*')
           .eq('id', userData.user.id)
-          .single();
+          .maybeSingle();
         if (active) {
-          if (profile && profile.is_active && ['admin', 'teacher'].includes(profile.role)) {
+          if (profErr) {
+            console.error('Failed to read staff profile:', profErr);
+            setUser(null);
+          } else if (profile && profile.is_active && ['admin', 'teacher'].includes(profile.role)) {
             setUser(profile);
           } else {
             await supabase.auth.signOut();

@@ -91,8 +91,17 @@ export const api = {
         .from('profiles')
         .select('*')
         .eq('id', data.user.id)
-        .single();
-      if (profErr || !profile) throw new Error('Staff profile not found.');
+        .maybeSingle();
+      if (profErr) {
+        throw new Error(
+          `Unable to load staff profile (${profErr.code || 'RLS_ERROR'}): ${profErr.message}`
+        );
+      }
+      if (!profile) {
+        throw new Error(
+          'Staff profile not found. Verify that public.profiles contains a row for your Auth user ID and RLS allows SELECT (id = auth.uid()).'
+        );
+      }
       if (!profile.is_active) throw new Error('Account is deactivated.');
       if (expectedRole && profile.role !== expectedRole && profile.role !== 'admin') {
         throw new Error(`Access denied for role "${profile.role}".`);

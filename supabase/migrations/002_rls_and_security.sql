@@ -41,12 +41,20 @@ ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 
--- PROFILES
+-- PROFILES (Self-read policy does not call is_admin() to prevent RLS recursion)
+GRANT EXECUTE ON FUNCTION public.current_user_role() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_teacher_or_admin() TO authenticated;
+GRANT SELECT ON public.profiles TO authenticated;
+
 CREATE POLICY "Users can view own profile" ON public.profiles
-  FOR SELECT USING (id = auth.uid() OR public.is_admin());
+  FOR SELECT TO authenticated USING (id = auth.uid());
+
+CREATE POLICY "Admins view all profiles" ON public.profiles
+  FOR SELECT TO authenticated USING (public.is_admin());
 
 CREATE POLICY "Admins manage all profiles" ON public.profiles
-  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+  FOR ALL TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
 
 -- CLASSES & SECTIONS (Public read for student entry dropdowns; teacher/admin write)
 CREATE POLICY "Anyone can view active classes" ON public.classes
