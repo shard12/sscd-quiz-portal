@@ -17,6 +17,7 @@ import { SettingsPage, AuditLogsPage } from '@/features/admin/SettingsAndAuditPa
 import { QuestionBankPage } from '@/features/questions/QuestionBankPage';
 import { QuizzesListPage } from '@/features/quizzes/QuizzesListPage';
 import { QuizWizardPage } from '@/features/quizzes/QuizWizardPage';
+import { RetestManagementPage } from '@/features/quizzes/RetestManagementPage';
 import { LiveMonitoringPage } from '@/features/analytics/LiveMonitoringPage';
 import { ResultsDashboardPage } from '@/features/results/ResultsDashboardPage';
 import { StudentPortalPage } from '@/features/examinations/StudentPortalPage';
@@ -88,6 +89,7 @@ export function App() {
                 <Route path="quizzes" element={<QuizzesListPage />} />
                 <Route path="quizzes/new" element={<QuizWizardPage />} />
                 <Route path="quizzes/:quizId/edit" element={<QuizWizardPage />} />
+                <Route path="retests" element={<RetestManagementPage />} />
                 <Route path="question-bank" element={<QuestionBankPage />} />
                 <Route path="monitoring" element={<LiveMonitoringPage />} />
                 <Route path="results" element={<ResultsDashboardPage />} />

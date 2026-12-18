@@ -12,17 +12,27 @@ import {
   UserCheck,
   AlertCircle,
   RefreshCw,
+  RotateCcw,
+  ShieldAlert,
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
-import { Input, Label, Select } from '@/components/ui/Input';
+import { Input, Label, Select, Textarea } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { formatDateTime, formatDurationSeconds } from '@/lib/utils';
 import { generateStudentResultPDF, generateStudentCertificatePDF } from '@/utils/pdfExport';
+
+const RETEST_REASONS = [
+  'Technical issue',
+  'Internet disconnection',
+  'Missed examination',
+  'Submission issue',
+  'Other',
+];
 
 export function StudentPortalPage() {
   const { studentSession, saveStudentSession, clearStudentSession } = useAuth();
@@ -34,13 +44,7 @@ export function StudentPortalPage() {
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [optionsError, setOptionsError] = useState('');
 
-  // Auth mode: 'login' | 'activate' | 'reset' | 'roster' (sandbox/quick)
-  const [authMode, setAuthMode] = useState(api.isSandbox ? 'roster' : 'login');
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [resetMessage, setResetMessage] = useState('');
-
-  // Student verification form (pre-filled ONLY in local sandbox mode)
+  // Roster-based Student Entry (Full Name, USN, Class, Section — NO email required)
   const [form, setForm] = useState({
     fullName: studentSession?.student?.full_name || (api.isSandbox ? 'Aarav Kulkarni' : ''),
     usn: studentSession?.student?.usn || (api.isSandbox ? '3SG24CS001' : ''),
@@ -54,6 +58,18 @@ export function StudentPortalPage() {
   const [portalData, setPortalData] = useState(studentSession || null);
   const [reviewDetail, setReviewDetail] = useState(null);
   const [leaderboard, setLeaderboard] = useState(null);
+
+  // Retest Request Modal
+  const [retestModal, setRetestModal] = useState({
+    open: false,
+    quizId: '',
+    quizTitle: '',
+    reasonCategory: 'Technical issue',
+    explanation: '',
+    additionalDetails: '',
+    submitting: false,
+  });
+  const [myRetestRequests, setMyRetestRequests] = useState([]);
 
   const loadClassesAndSections = async () => {
     setOptionsLoading(true);
@@ -84,27 +100,21 @@ export function StudentPortalPage() {
     loadClassesAndSections();
   }, []);
 
-  const refreshPortal = async (credentials) => {
-    const data = await api.getStudentPortalData(credentials);
-    setPortalData(data);
-    saveStudentSession(data);
-    return data;
-  };
-
-  const afterStudentAuth = (data) => {
-    setPortalData(data);
-    saveStudentSession(data);
-    const pendingCode = sessionStorage.getItem('sscd_pending_quiz_code');
-    if (pendingCode) {
-      sessionStorage.removeItem('sscd_pending_quiz_code');
-      navigate(`/quiz/${pendingCode}`);
-      return;
+  useEffect(() => {
+    if (portalData?.student?.id) {
+      api.getStudentRetestOverview(portalData.student.id).then((ov) => {
+        setMyRetestRequests(ov.requests || []);
+      });
     }
-    toast({
-      title: `Welcome, ${data.student.full_name}`,
-      description: `${data.student.usn} • ${data.student.section_name}`,
-      variant: 'success',
-    });
+  }, [portalData?.student?.id]);
+
+  const refreshPortal = async (credentials) => {
+    const data = await api.studentCreateSession(credentials);
+    setPortalData(data);
+    saveStudentSession(data);
+    const ov = await api.getStudentRetestOverview(data.student.id);
+    setMyRetestRequests(ov.requests || []);
+    return data;
   };
 
   const handleVerifyStudent = async (e) => {
@@ -112,59 +122,19 @@ export function StudentPortalPage() {
     setLoading(true);
     try {
       const data = await refreshPortal(form);
-      afterStudentAuth(data);
+      const pendingCode = sessionStorage.getItem('sscd_pending_quiz_code');
+      if (pendingCode) {
+        sessionStorage.removeItem('sscd_pending_quiz_code');
+        navigate(`/quiz/${pendingCode}`);
+        return;
+      }
+      toast({
+        title: `Welcome, ${data.student.full_name}`,
+        description: `${data.student.usn} • ${data.student.section_name}`,
+        variant: 'success',
+      });
     } catch (err) {
       toast({ title: 'Roster Verification Failed', description: err.message, variant: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleStudentLogin = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    try {
-      const data = await api.loginStudentAccount({ email: authEmail, password: authPassword });
-      afterStudentAuth(data);
-    } catch (err) {
-      toast({ title: 'Sign In Failed', description: err.message, variant: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleActivateStudent = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    try {
-      const res = await api.activateStudentAccount({
-        ...form,
-        email: authEmail,
-        password: authPassword,
-      });
-      if (res?.needsEmailConfirmation) {
-        toast({ title: 'Confirm Your Email', description: res.message, variant: 'info' });
-        setAuthMode('login');
-      } else {
-        afterStudentAuth(res);
-      }
-    } catch (err) {
-      toast({ title: 'Activation Failed', description: err.message, variant: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResetPassword = async (e) => {
-    e.preventDefault();
-    setResetMessage('');
-    setLoading(true);
-    try {
-      const res = await api.resetStudentPassword({ email: authEmail });
-      setResetMessage(res.message);
-      toast({ title: 'Reset Request Sent', description: res.message, variant: 'success' });
-    } catch (err) {
-      toast({ title: 'Reset Failed', description: err.message, variant: 'error' });
     } finally {
       setLoading(false);
     }
@@ -203,6 +173,42 @@ export function StudentPortalPage() {
   const handleEnterQuiz = async (e) => {
     e.preventDefault();
     await startQuizByCode(accessCode);
+  };
+
+  const handleSubmitRetestRequest = async (e) => {
+    e.preventDefault();
+    if (!portalData?.session_token) {
+      toast({ title: 'Session Expired', description: 'Please re-enter with your Name and USN.', variant: 'error' });
+      return;
+    }
+    setRetestModal((prev) => ({ ...prev, submitting: true }));
+    try {
+      const req = await api.studentSubmitRetestRequest({
+        sessionToken: portalData.session_token,
+        quizId: retestModal.quizId,
+        reasonCategory: retestModal.reasonCategory,
+        explanation: retestModal.explanation,
+        additionalDetails: retestModal.additionalDetails,
+      });
+      setMyRetestRequests((prev) => [req, ...prev]);
+      toast({
+        title: 'Retest request submitted',
+        description: 'Your faculty coordinator will review your request shortly.',
+        variant: 'success',
+      });
+      setRetestModal({
+        open: false,
+        quizId: '',
+        quizTitle: '',
+        reasonCategory: 'Technical issue',
+        explanation: '',
+        additionalDetails: '',
+        submitting: false,
+      });
+    } catch (err) {
+      setRetestModal((prev) => ({ ...prev, submitting: false }));
+      toast({ title: 'Request Failed', description: err.message, variant: 'error' });
+    }
   };
 
   const handleDownloadResultPdf = async (attemptId) => {
@@ -257,244 +263,120 @@ export function StudentPortalPage() {
 
   const availableSections = sections.filter((s) => s.class_id === form.classId);
 
-  // If not yet authenticated/verified, show Student Authentication Gate
+  // Roster-based Student Entry Gate (No email or password required)
   if (!portalData) {
-    const classAndSectionFields = (
-      <div className="space-y-2">
-        {optionsError && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
-            <span className="flex items-center gap-1.5">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              {optionsError}
-            </span>
-            <Button type="button" size="sm" variant="outline" onClick={loadClassesAndSections}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              Retry
-            </Button>
-          </div>
-        )}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="stu-cls">Class *</Label>
-            <Select
-              id="stu-cls"
-              value={form.classId}
-              disabled={optionsLoading || classes.length === 0}
-              onChange={(e) => {
-                const cid = e.target.value;
-                const firstSec = sections.find((s) => s.class_id === cid)?.id || '';
-                setForm({ ...form, classId: cid, sectionId: firstSec });
-              }}
-              required
-            >
-              {optionsLoading ? (
-                <option value="">Loading classes...</option>
-              ) : classes.length === 0 ? (
-                <option value="">No active classes available</option>
-              ) : (
-                classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)
-              )}
-            </Select>
-          </div>
-          <div>
-            <Label htmlFor="stu-sec">Section *</Label>
-            <Select
-              id="stu-sec"
-              value={form.sectionId}
-              disabled={optionsLoading || availableSections.length === 0}
-              onChange={(e) => setForm({ ...form, sectionId: e.target.value })}
-              required
-            >
-              {optionsLoading ? (
-                <option value="">Loading sections...</option>
-              ) : availableSections.length === 0 ? (
-                <option value="">No active sections for this class</option>
-              ) : (
-                availableSections.map((s) => <option key={s.id} value={s.id}>{s.code}</option>)
-              )}
-            </Select>
-          </div>
-        </div>
-      </div>
-    );
-
-    const tabs = [
-      { id: 'login', label: 'Sign In' },
-      { id: 'activate', label: 'Activate Account' },
-      { id: 'reset', label: 'Reset Password' },
-      ...(api.isSandbox ? [{ id: 'roster', label: 'Quick Roster' }] : []),
-    ];
-
     return (
       <div className="mx-auto max-w-xl py-4">
         <Card className="shadow-md">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg">
               <UserCheck className="h-5 w-5 text-navy-700 dark:text-navy-300" />
-              Student Examination Portal
+              Student Examination Portal Entry
             </CardTitle>
             <CardDescription>
-              Sign in with your activated account or activate your first-time access using your USN and university roster details.
+              Enter your registered Full Name, USN, Class, and Section to access your assigned SSCD quizzes and results. No email account is required.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
-              {tabs.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => { setAuthMode(t.id); setResetMessage(''); }}
-                  className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
-                    authMode === t.id
-                      ? 'bg-white text-navy-900 shadow-sm dark:bg-slate-900 dark:text-white'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
+            {optionsError && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300">
+                <span className="flex items-center gap-1.5">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  {optionsError}
+                </span>
+                <Button type="button" size="sm" variant="outline" onClick={loadClassesAndSections}>
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            <form onSubmit={handleVerifyStudent} className="space-y-4">
+              <div>
+                <Label htmlFor="stu-fullname">Full Name (exact match as per roster) *</Label>
+                <Input
+                  id="stu-fullname"
+                  value={form.fullName}
+                  onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                  placeholder="Enter your full name"
+                  required
+                />
+              </div>
+
+              <div>
+                <Label htmlFor="stu-usn">University Seat Number (USN) *</Label>
+                <Input
+                  id="stu-usn"
+                  value={form.usn}
+                  onChange={(e) => setForm({ ...form, usn: e.target.value.toUpperCase() })}
+                  placeholder="e.g. 3SG24CS001"
+                  required
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="stu-cls">Class *</Label>
+                  <Select
+                    id="stu-cls"
+                    value={form.classId}
+                    disabled={optionsLoading || classes.length === 0}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      const firstSec = sections.find((s) => s.class_id === cid)?.id || '';
+                      setForm({ ...form, classId: cid, sectionId: firstSec });
+                    }}
+                    required
+                  >
+                    {optionsLoading ? (
+                      <option value="">Loading classes...</option>
+                    ) : classes.length === 0 ? (
+                      <option value="">No active classes available</option>
+                    ) : (
+                      classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)
+                    )}
+                  </Select>
+                </div>
+
+                <div>
+                  <Label htmlFor="stu-sec">Section *</Label>
+                  <Select
+                    id="stu-sec"
+                    value={form.sectionId}
+                    disabled={optionsLoading || availableSections.length === 0}
+                    onChange={(e) => setForm({ ...form, sectionId: e.target.value })}
+                    required
+                  >
+                    {optionsLoading ? (
+                      <option value="">Loading sections...</option>
+                    ) : availableSections.length === 0 ? (
+                      <option value="">No active sections for this class</option>
+                    ) : (
+                      availableSections.map((s) => <option key={s.id} value={s.id}>{s.code}</option>)
+                    )}
+                  </Select>
+                </div>
+              </div>
+
+              <Button type="submit" className="w-full" disabled={loading || optionsLoading}>
+                {loading ? 'Verifying Roster...' : 'Access Student Dashboard'}
+              </Button>
+            </form>
+
+            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <p>
+                <strong>Note:</strong> Access is verified server-side against your active roster record and issues a temporary 4-hour session. Because email/password login is disabled for students, please do not share your USN and personal details during examinations.
+              </p>
             </div>
 
-            {authMode === 'login' && (
-              <form onSubmit={handleStudentLogin} className="space-y-4">
-                <div>
-                  <Label htmlFor="stu-login-email">Registered Email *</Label>
-                  <Input
-                    id="stu-login-email"
-                    type="email"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="you@sharnbasvauniversity.edu.in"
-                    required
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="stu-login-pass">Password *</Label>
-                  <Input
-                    id="stu-login-pass"
-                    type="password"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="••••••••"
-                    required
-                  />
-                </div>
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? 'Signing in...' : 'Sign In to Student Dashboard'}
-                </Button>
-              </form>
-            )}
-
-            {authMode === 'activate' && (
-              <form onSubmit={handleActivateStudent} className="space-y-4">
-                <div>
-                  <Label htmlFor="act-fullname">Full Name (as per roster) *</Label>
-                  <Input
-                    id="act-fullname"
-                    value={form.fullName}
-                    onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                    placeholder="Enter exact full name"
-                    required
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="act-usn">USN (University Seat Number) *</Label>
-                  <Input
-                    id="act-usn"
-                    value={form.usn}
-                    onChange={(e) => setForm({ ...form, usn: e.target.value.toUpperCase() })}
-                    placeholder="e.g. 3SG24CS001"
-                    required
-                  />
-                </div>
-                {classAndSectionFields}
-                <div>
-                  <Label htmlFor="act-email">Email Address *</Label>
-                  <Input
-                    id="act-email"
-                    type="email"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="you@sharnbasvauniversity.edu.in"
-                    required
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="act-pass">Create Password (min 6 chars) *</Label>
-                  <Input
-                    id="act-pass"
-                    type="password"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Choose a strong password"
-                    required
-                  />
-                </div>
-                <Button type="submit" className="w-full" disabled={loading || optionsLoading}>
-                  {loading ? 'Activating Account...' : 'Verify Roster & Activate Account'}
-                </Button>
-              </form>
-            )}
-
-            {authMode === 'reset' && (
-              <form onSubmit={handleResetPassword} className="space-y-4">
-                <div>
-                  <Label htmlFor="reset-email">Registered Email *</Label>
-                  <Input
-                    id="reset-email"
-                    type="email"
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="you@sharnbasvauniversity.edu.in"
-                    required
-                  />
-                </div>
-                {resetMessage && (
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
-                    {resetMessage}
-                  </div>
-                )}
-                <Button type="submit" className="w-full" disabled={loading}>
-                  {loading ? 'Sending...' : 'Send Password Reset Link'}
-                </Button>
-              </form>
-            )}
-
-            {authMode === 'roster' && (
-              <form onSubmit={handleVerifyStudent} className="space-y-4">
-                <div>
-                  <Label htmlFor="stu-fullname">Full Name (as per roster) *</Label>
-                  <Input
-                    id="stu-fullname"
-                    value={form.fullName}
-                    onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                    placeholder="e.g. Aarav Kulkarni"
-                    required
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="stu-usn">USN (University Seat Number) *</Label>
-                  <Input
-                    id="stu-usn"
-                    value={form.usn}
-                    onChange={(e) => setForm({ ...form, usn: e.target.value.toUpperCase() })}
-                    placeholder="e.g. 3SG24CS001"
-                    required
-                  />
-                </div>
-                {classAndSectionFields}
-                <Button type="submit" className="w-full" disabled={loading || optionsLoading}>
-                  {loading ? 'Verifying Roster...' : 'Access Student Dashboard'}
-                </Button>
-                {api.isSandbox && (
-                  <div className="rounded-lg border border-navy-200 bg-navy-50/70 p-3 text-xs text-navy-900 dark:border-navy-800 dark:bg-navy-950/50 dark:text-navy-200">
-                    <p className="font-semibold">Sandbox Demo Student Pre-filled:</p>
-                    <p className="mt-1">
-                      <code>Aarav Kulkarni</code> • USN: <code>3SG24CS001</code> • <code>CSE 5A</code> • Active Quiz Code: <code>SSCD-LIVE5</code>
-                    </p>
-                  </div>
-                )}
-              </form>
+            {api.isSandbox && (
+              <div className="rounded-lg border border-navy-200 bg-navy-50/70 p-3 text-xs text-navy-900 dark:border-navy-800 dark:bg-navy-950/50 dark:text-navy-200">
+                <p className="font-semibold">Sandbox Demo Student Pre-filled:</p>
+                <p className="mt-1">
+                  <code>Aarav Kulkarni</code> • USN: <code>3SG24CS001</code> • <code>CSE 5A</code> • Active Quiz Code: <code>SSCD-LIVE5</code>
+                </p>
+              </div>
             )}
           </CardContent>
         </Card>
@@ -514,7 +396,7 @@ export function StudentPortalPage() {
         <Card className="lg:col-span-7">
           <CardContent className="flex flex-wrap items-center justify-between gap-4 p-6">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="navy">{student.section_name}</Badge>
                 <Badge variant="success">Verified Roster Student</Badge>
               </div>
@@ -608,7 +490,7 @@ export function StudentPortalPage() {
               <PlayCircle className="h-5 w-5 text-emerald-600" />
               Active Quizzes ({activeQuizzes.length})
             </CardTitle>
-            <CardDescription>Use the instructor-provided access code above to begin</CardDescription>
+            <CardDescription>Click Start Quiz directly on your assigned examination</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {activeQuizzes.length === 0 ? (
@@ -624,17 +506,37 @@ export function StudentPortalPage() {
                   <p className="text-xs text-slate-500">{q.description}</p>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <p className="text-[11px] text-slate-400">Closes: {formatDateTime(q.end_time)}</p>
-                    {q.status === 'active' && q.access_code && (
+                    <div className="flex gap-2">
                       <Button
                         size="sm"
-                        variant="success"
-                        disabled={joining}
-                        onClick={() => startQuizByCode(q.access_code)}
+                        variant="outline"
+                        onClick={() =>
+                          setRetestModal({
+                            open: true,
+                            quizId: q.id,
+                            quizTitle: q.title,
+                            reasonCategory: 'Technical issue',
+                            explanation: '',
+                            additionalDetails: '',
+                            submitting: false,
+                          })
+                        }
                       >
-                        <PlayCircle className="h-3.5 w-3.5" />
-                        Start Quiz
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Request Retest
                       </Button>
-                    )}
+                      {q.status === 'active' && q.access_code && (
+                        <Button
+                          size="sm"
+                          variant="success"
+                          disabled={joining}
+                          onClick={() => startQuizByCode(q.access_code)}
+                        >
+                          <PlayCircle className="h-3.5 w-3.5" />
+                          Start Quiz
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))
@@ -648,7 +550,7 @@ export function StudentPortalPage() {
               <Clock className="h-5 w-5 text-sky-600" />
               Upcoming & Completed Quizzes
             </CardTitle>
-            <CardDescription>Scheduled assessments and past quiz records</CardDescription>
+            <CardDescription>Scheduled assessments, past quizzes, and retest requests</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {[...upcomingQuizzes, ...completedQuizzes].length === 0 ? (
@@ -665,18 +567,76 @@ export function StudentPortalPage() {
                       {formatDateTime(q.start_time)} • {q.duration_minutes} Mins • {q.total_marks} Marks
                     </p>
                   </div>
-                  {q.leaderboard_visible && q.results_released && (
-                    <Button size="sm" variant="outline" onClick={() => handleOpenLeaderboard(q.id)}>
-                      <Trophy className="h-3.5 w-3.5 text-gold-500" />
-                      Leaderboard
-                    </Button>
-                  )}
+                  <div className="flex gap-1.5">
+                    {q.status === 'completed' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setRetestModal({
+                            open: true,
+                            quizId: q.id,
+                            quizTitle: q.title,
+                            reasonCategory: 'Missed examination',
+                            explanation: '',
+                            additionalDetails: '',
+                            submitting: false,
+                          })
+                        }
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Request Retest
+                      </Button>
+                    )}
+                    {q.leaderboard_visible && q.results_released && (
+                      <Button size="sm" variant="outline" onClick={() => handleOpenLeaderboard(q.id)}>
+                        <Trophy className="h-3.5 w-3.5 text-gold-500" />
+                        Leaderboard
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))
             )}
           </CardContent>
         </Card>
       </div>
+
+      {/* Retest Request Status Card */}
+      {myRetestRequests.length > 0 && (
+        <Card>
+          <CardHeader className="py-3">
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <RotateCcw className="h-4 w-4 text-navy-700 dark:text-navy-300" />
+              My Retest Requests ({myRetestRequests.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="divide-y divide-slate-100 p-0 dark:divide-slate-800">
+            {myRetestRequests.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-6 py-3 text-xs">
+                <div>
+                  <span className="font-semibold text-navy-900 dark:text-white">{r.reason_category}</span>
+                  <span className="text-slate-500"> — {r.explanation}</span>
+                  {r.decision_note && (
+                    <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                      Faculty Note: {r.decision_note}
+                    </p>
+                  )}
+                </div>
+                <Badge
+                  variant={
+                    r.status === 'approved' ? 'success' : r.status === 'rejected' ? 'danger' : 'warning'
+                  }
+                  className="uppercase"
+                >
+                  {r.status}
+                  {r.status === 'approved' && r.granted_attempts ? ` (+${r.granted_attempts})` : ''}
+                </Badge>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Previous Attempts & Released Results */}
       <Card>
@@ -685,7 +645,7 @@ export function StudentPortalPage() {
             <Award className="h-5 w-5 text-navy-700 dark:text-navy-300" />
             My Quiz History & Released Score Cards
           </CardTitle>
-          <CardDescription>Download official Sharnbasva University score card PDFs once released</CardDescription>
+          <CardDescription>Download official Sharnbasva University Score Card PDFs and Certificates once released</CardDescription>
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
           {attempts.length === 0 ? (
@@ -756,7 +716,7 @@ export function StudentPortalPage() {
                           </Button>
                         </div>
                       ) : att.status === 'in_progress' ? (
-                        <Button size="sm" variant="secondary" onClick={handleEnterQuiz}>
+                        <Button size="sm" variant="secondary" onClick={() => startQuizByCode(accessCode)}>
                           Resume
                         </Button>
                       ) : (
@@ -770,6 +730,56 @@ export function StudentPortalPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Request Retest Modal */}
+      <Modal
+        open={retestModal.open}
+        onClose={() => !retestModal.submitting && setRetestModal({ ...retestModal, open: false })}
+        title="Request Retest / Extra Attempt"
+        subtitle={retestModal.quizTitle}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setRetestModal({ ...retestModal, open: false })}>
+              Cancel
+            </Button>
+            <Button disabled={retestModal.submitting} onClick={handleSubmitRetestRequest}>
+              {retestModal.submitting ? 'Submitting...' : 'Submit Request'}
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleSubmitRetestRequest} className="space-y-4">
+          <div>
+            <Label htmlFor="retest-reason">Reason *</Label>
+            <Select
+              id="retest-reason"
+              value={retestModal.reasonCategory}
+              onChange={(e) => setRetestModal({ ...retestModal, reasonCategory: e.target.value })}
+            >
+              {RETEST_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="retest-explanation">Explanation of the Issue *</Label>
+            <Textarea
+              id="retest-explanation"
+              value={retestModal.explanation}
+              onChange={(e) => setRetestModal({ ...retestModal, explanation: e.target.value })}
+              placeholder="Briefly describe what happened during the quiz..."
+              required
+            />
+          </div>
+          <div>
+            <Label htmlFor="retest-extra">Additional Details (Optional)</Label>
+            <Input
+              id="retest-extra"
+              value={retestModal.additionalDetails}
+              onChange={(e) => setRetestModal({ ...retestModal, additionalDetails: e.target.value })}
+              placeholder="Any device/time details..."
+            />
+          </div>
+        </form>
+      </Modal>
 
       {/* Answer Key Review Modal */}
       <Modal

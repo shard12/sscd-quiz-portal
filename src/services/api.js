@@ -1887,10 +1887,26 @@ export const api = {
       (store.quiz_student_assignments || []).some((qa) => qa.quiz_id === quiz.id && qa.student_id === stu.id);
     if (!assigned) throw new Error('This quiz is not assigned to your section or student account.');
 
+    const activeGrants = (store.quiz_retest_grants || []).filter(
+      (g) => g.quiz_id === quiz.id && g.student_id === stu.id && g.status === 'active'
+    );
+    const extraAttempts = activeGrants.reduce((sum, g) => sum + (Number(g.extra_attempts) || 0), 0);
+    const maxExtDeadline = activeGrants.reduce((maxMs, g) => {
+      if (!g.extended_deadline) return maxMs;
+      const t = new Date(g.extended_deadline).getTime();
+      return t > maxMs ? t : maxMs;
+    }, new Date(quiz.end_time).getTime());
+
     if (quiz.status === 'paused') throw new Error('This examination is currently paused by the instructor.');
-    if (quiz.status !== 'active') throw new Error(`Quiz is not active (current status: ${quiz.status}).`);
-    if (new Date() < new Date(quiz.start_time)) throw new Error('Quiz has not started yet.');
-    if (new Date() > new Date(quiz.end_time)) throw new Error('Quiz window has ended.');
+    if (quiz.status !== 'active' && extraAttempts === 0) {
+      throw new Error(`Quiz is not active (current status: ${quiz.status}).`);
+    }
+    if (new Date() < new Date(quiz.start_time) && extraAttempts === 0) {
+      throw new Error('Quiz has not started yet.');
+    }
+    if (Date.now() > maxExtDeadline) {
+      throw new Error('Quiz window has ended.');
+    }
 
     let attempt = store.quiz_attempts.find(
       (a) => a.quiz_id === quiz.id && a.student_id === stu.id && a.status === 'in_progress'
@@ -1904,8 +1920,9 @@ export const api = {
       const priorCount = store.quiz_attempts.filter(
         (a) => a.quiz_id === quiz.id && a.student_id === stu.id
       ).length;
-      if (priorCount >= quiz.max_attempts) {
-        throw new Error(`Maximum allowed attempts (${quiz.max_attempts}) already completed.`);
+      const totalAllowed = Number(quiz.max_attempts || 1) + extraAttempts;
+      if (priorCount >= totalAllowed) {
+        throw new Error(`Maximum allowed attempts (${totalAllowed}) already completed. You may submit a Retest Request.`);
       }
 
       let orderIds = quizQuestions.map((q) => q.id);
@@ -1915,7 +1932,7 @@ export const api = {
 
       const nowMs = Date.now();
       const durationEnd = nowMs + quiz.duration_minutes * 60 * 1000;
-      const windowEnd = new Date(quiz.end_time).getTime();
+      const windowEnd = maxExtDeadline;
 
       attempt = {
         id: generateId('att'),
@@ -2264,5 +2281,299 @@ export const api = {
       .sort((a, b) => (a.rank || 999) - (b.rank || 999));
 
     return { visible: true, quizTitle: quiz.title, entries };
+  },
+
+  // -------------------- ROSTER-BASED STUDENT SESSION (NO EMAIL) --------------------
+  async studentCreateSession({ fullName, usn, classId, sectionId }) {
+    if (!fullName?.trim() || !usn?.trim() || !classId || !sectionId) {
+      throw new Error('Full Name, USN, Class, and Section are all required.');
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const { data: sess, error } = await supabase.rpc('student_create_session', {
+        p_full_name: fullName.trim(),
+        p_usn: normalizeUSN(usn),
+        p_class_id: classId,
+        p_section_id: sectionId,
+      });
+      if (error) throw new Error(error.message);
+      if (!sess?.ok) throw new Error(sess?.error || 'Roster verification failed.');
+
+      const portal = await this.getStudentPortalData({
+        usn: sess.student.usn,
+        fullName: sess.student.full_name,
+        classId: sess.student.class_id,
+        sectionId: sess.student.section_id,
+      });
+      return {
+        ...portal,
+        session_token: sess.session_token,
+        session_expires_at: sess.expires_at,
+      };
+    }
+
+    const portal = await this.getStudentPortalData({ fullName, usn, classId, sectionId });
+    const store = loadStore();
+    store.student_sessions = store.student_sessions || [];
+    const sessionToken = generateId('ss');
+    const expiresAt = new Date(Date.now() + 4 * 3600 * 1000).toISOString();
+    store.student_sessions.push({
+      id: generateId('ses'),
+      student_id: portal.student.id,
+      session_token: sessionToken,
+      expires_at: expiresAt,
+      revoked_at: null,
+      created_at: new Date().toISOString(),
+    });
+    saveStore(store);
+
+    return {
+      ...portal,
+      session_token: sessionToken,
+      session_expires_at: expiresAt,
+    };
+  },
+
+  // -------------------- RETEST GRANTS & REQUESTS --------------------
+  async studentSubmitRetestRequest({ sessionToken, quizId, reasonCategory, explanation, additionalDetails }) {
+    if (!explanation?.trim()) throw new Error('Please provide an explanation for your retest request.');
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('student_submit_retest_request', {
+        p_session_token: sessionToken,
+        p_quiz_id: quizId,
+        p_reason_category: reasonCategory,
+        p_explanation: explanation.trim(),
+        p_additional_details: additionalDetails || null,
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || 'Could not submit retest request.');
+      return data.request;
+    }
+
+    const store = loadStore();
+    store.student_sessions = store.student_sessions || [];
+    store.retest_requests = store.retest_requests || [];
+    const sess = store.student_sessions.find(
+      (s) => s.session_token === sessionToken && !s.revoked_at && new Date(s.expires_at).getTime() > Date.now()
+    );
+    if (!sess) throw new Error('Your student session has expired. Please re-enter with your Name and USN.');
+
+    const stu = store.students.find((s) => s.id === sess.student_id);
+    if (!stu || stu.archived_at) throw new Error('Student account is not active.');
+
+    const dupPending = store.retest_requests.some(
+      (r) => r.student_id === stu.id && r.quiz_id === quizId && r.status === 'pending'
+    );
+    if (dupPending) throw new Error('You already have a pending retest request for this quiz.');
+
+    const req = {
+      id: generateId('rreq'),
+      quiz_id: quizId,
+      student_id: stu.id,
+      reason_category: reasonCategory,
+      explanation: explanation.trim(),
+      additional_details: additionalDetails?.trim() || null,
+      status: 'pending',
+      granted_attempts: null,
+      new_deadline: null,
+      decision_note: null,
+      reviewed_by: null,
+      reviewed_by_name: null,
+      reviewed_at: null,
+      created_at: new Date().toISOString(),
+    };
+    store.retest_requests.unshift(req);
+    saveStore(store);
+    return req;
+  },
+
+  async getStudentRetestOverview(studentId) {
+    if (isSupabaseConfigured && supabase) {
+      // Returned cleanly inside staff views or sandbox
+      return { grants: [], requests: [] };
+    }
+    const store = loadStore();
+    return {
+      grants: (store.quiz_retest_grants || []).filter((g) => g.student_id === studentId),
+      requests: (store.retest_requests || []).filter((r) => r.student_id === studentId),
+    };
+  },
+
+  async getRetestManagementData() {
+    if (isSupabaseConfigured && supabase) {
+      const [{ data: requests }, { data: grants }, { data: students }, { data: quizzes }] =
+        await Promise.all([
+          supabase.from('retest_requests').select('*').order('created_at', { ascending: false }),
+          supabase.from('quiz_retest_grants').select('*').order('created_at', { ascending: false }),
+          supabase.from('students').select('*, classes(name), sections(name, code)').is('archived_at', null).order('usn'),
+          supabase.from('quizzes').select('id, title, subject, max_attempts, status, end_time').order('created_at', { ascending: false }),
+        ]);
+
+      const stuMap = new Map(
+        (students || []).map((s) => [
+          s.id,
+          { ...s, class_name: s.classes?.name || '—', section_name: s.sections?.code || s.sections?.name || '—' },
+        ])
+      );
+      const quizMap = new Map((quizzes || []).map((q) => [q.id, q]));
+
+      return {
+        students: [...stuMap.values()],
+        quizzes: quizzes || [],
+        requests: (requests || []).map((r) => ({
+          ...r,
+          student: stuMap.get(r.student_id) || { full_name: 'Student', usn: '—', section_name: '—' },
+          quiz: quizMap.get(r.quiz_id) || { title: 'Quiz' },
+        })),
+        grants: (grants || []).map((g) => ({
+          ...g,
+          student: stuMap.get(g.student_id) || { full_name: 'Student', usn: '—', section_name: '—' },
+          quiz: quizMap.get(g.quiz_id) || { title: 'Quiz' },
+        })),
+      };
+    }
+
+    const store = loadStore();
+    const activeStudents = store.students
+      .filter((s) => !s.archived_at)
+      .map((s) => enrichStudent(store, s));
+    const stuMap = new Map(activeStudents.map((s) => [s.id, s]));
+    const quizMap = new Map(store.quizzes.map((q) => [q.id, q]));
+
+    return {
+      students: activeStudents,
+      quizzes: store.quizzes,
+      requests: (store.retest_requests || []).map((r) => ({
+        ...r,
+        student: stuMap.get(r.student_id) || enrichStudent(store, store.students.find((s) => s.id === r.student_id) || {}),
+        quiz: quizMap.get(r.quiz_id) || { title: 'Quiz' },
+      })),
+      grants: (store.quiz_retest_grants || []).map((g) => ({
+        ...g,
+        student: stuMap.get(g.student_id) || enrichStudent(store, store.students.find((s) => s.id === g.student_id) || {}),
+        quiz: quizMap.get(g.quiz_id) || { title: 'Quiz' },
+        previous_attempts: store.quiz_attempts.filter(
+          (a) => a.quiz_id === g.quiz_id && a.student_id === g.student_id
+        ).length,
+      })),
+    };
+  },
+
+  async staffGrantRetest({ quizId, studentId, extraAttempts = 1, reason, extendedDeadline = null }, actor) {
+    if (!quizId || !studentId || !reason?.trim()) {
+      throw new Error('Quiz, Student, and Reason are required.');
+    }
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('staff_grant_retest', {
+        p_quiz_id: quizId,
+        p_student_id: studentId,
+        p_extra_attempts: Number(extraAttempts) || 1,
+        p_reason: reason.trim(),
+        p_extended_deadline: extendedDeadline ? new Date(extendedDeadline).toISOString() : null,
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || 'Could not grant retest.');
+      return data.grant;
+    }
+
+    const store = loadStore();
+    store.quiz_retest_grants = store.quiz_retest_grants || [];
+    const grant = {
+      id: generateId('rgrant'),
+      quiz_id: quizId,
+      student_id: studentId,
+      extra_attempts: Number(extraAttempts) || 1,
+      extended_deadline: extendedDeadline ? new Date(extendedDeadline).toISOString() : null,
+      reason: reason.trim(),
+      status: 'active',
+      granted_by: actor?.id || null,
+      granted_by_name: actor?.full_name || 'Faculty',
+      revoked_at: null,
+      created_at: new Date().toISOString(),
+    };
+    store.quiz_retest_grants.unshift(grant);
+    logAudit(store, actor, 'RETEST_GRANTED', 'quiz_retest_grant', grant.id, {
+      quiz_id: quizId,
+      student_id: studentId,
+      extra_attempts: grant.extra_attempts,
+      reason: grant.reason,
+    });
+    saveStore(store);
+    return grant;
+  },
+
+  async staffReviewRetestRequest({ requestId, decision, extraAttempts = 1, newDeadline = null, decisionNote = '' }, actor) {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('staff_review_retest_request', {
+        p_request_id: requestId,
+        p_decision: decision,
+        p_extra_attempts: Number(extraAttempts) || 1,
+        p_new_deadline: newDeadline ? new Date(newDeadline).toISOString() : null,
+        p_decision_note: decisionNote || null,
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || 'Could not review retest request.');
+      return data;
+    }
+
+    const store = loadStore();
+    store.retest_requests = store.retest_requests || [];
+    store.quiz_retest_grants = store.quiz_retest_grants || [];
+    const req = store.retest_requests.find((r) => r.id === requestId);
+    if (!req) throw new Error('Retest request not found.');
+    if (req.status !== 'pending') throw new Error('This request has already been reviewed.');
+
+    req.status = decision;
+    req.granted_attempts = decision === 'approved' ? Number(extraAttempts) || 1 : 0;
+    req.new_deadline = decision === 'approved' && newDeadline ? new Date(newDeadline).toISOString() : null;
+    req.decision_note = decisionNote?.trim() || null;
+    req.reviewed_by = actor?.id || null;
+    req.reviewed_by_name = actor?.full_name || 'Faculty';
+    req.reviewed_at = new Date().toISOString();
+
+    if (decision === 'approved') {
+      store.quiz_retest_grants.unshift({
+        id: generateId('rgrant'),
+        quiz_id: req.quiz_id,
+        student_id: req.student_id,
+        extra_attempts: req.granted_attempts,
+        extended_deadline: req.new_deadline,
+        reason: req.decision_note || `Approved retest request: ${req.reason_category}`,
+        status: 'active',
+        granted_by: actor?.id || null,
+        granted_by_name: actor?.full_name || 'Faculty',
+        revoked_at: null,
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    logAudit(
+      store,
+      actor,
+      decision === 'approved' ? 'RETEST_REQUEST_APPROVED' : 'RETEST_REQUEST_REJECTED',
+      'retest_request',
+      requestId,
+      { extra_attempts: req.granted_attempts, note: req.decision_note }
+    );
+    saveStore(store);
+    return { ok: true, status: decision };
+  },
+
+  async staffRevokeRetestGrant(grantId, actor) {
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase.rpc('staff_revoke_retest_grant', { p_grant_id: grantId });
+      if (error || !data?.ok) throw new Error(error?.message || data?.error || 'Could not revoke grant.');
+      return data;
+    }
+    const store = loadStore();
+    const grant = (store.quiz_retest_grants || []).find((g) => g.id === grantId);
+    if (grant && grant.status === 'active') {
+      grant.status = 'revoked';
+      grant.revoked_at = new Date().toISOString();
+      logAudit(store, actor, 'RETEST_GRANT_REVOKED', 'quiz_retest_grant', grantId);
+      saveStore(store);
+    }
+    return { ok: true };
   },
 };
