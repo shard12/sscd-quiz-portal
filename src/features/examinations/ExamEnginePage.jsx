@@ -162,11 +162,23 @@ export function ExamEnginePage() {
       setConfirmSubmitOpen(false);
       try {
         await syncPendingQueue();
-        const res = await api.studentSubmitAttempt({
-          attemptId: payload.attempt.id,
-          sessionToken: payload.attempt.session_token,
-          isAuto,
-        });
+        let res = null;
+        let lastErr = null;
+        // Retry with short jittered backoff if 500 students submit simultaneously
+        for (let attemptIdx = 0; attemptIdx < 3; attemptIdx += 1) {
+          try {
+            res = await api.studentSubmitAttempt({
+              attemptId: payload.attempt.id,
+              sessionToken: payload.attempt.session_token,
+              isAuto,
+            });
+            break;
+          } catch (e) {
+            lastErr = e;
+            await new Promise((r) => setTimeout(r, 400 * (attemptIdx + 1) + Math.random() * 500));
+          }
+        }
+        if (!res) throw lastErr || new Error('Submission failed after retries.');
         localStorage.removeItem(localQueueKey);
         sessionStorage.removeItem('sscd_active_exam_payload');
         setSubmittedSummary(res);
@@ -193,14 +205,18 @@ export function ExamEnginePage() {
       if (isPaused) return;
       const diffSec = Math.max(0, Math.floor((new Date(payload.attempt.expires_at).getTime() - Date.now()) / 1000));
       setRemainingSeconds(diffSec);
-      if (diffSec <= 0) {
-        handleFinalizeSubmit(true);
+      if (diffSec <= 0 && !submittingRef.current) {
+        // Stagger auto-submission by 0-2.5s so 500 simultaneous students don't spike at the exact same ms
+        const jitterMs = Math.floor(Math.random() * 2500);
+        setTimeout(() => handleFinalizeSubmit(true), jitterMs);
       }
     };
 
     updateTimer();
     const secInterval = setInterval(updateTimer, 1000);
 
+    // Poll pause/expiry state every ~30s (+/- 5s jitter) to minimize DB load across 500 concurrent users
+    const pollDelayMs = 25000 + Math.floor(Math.random() * 10000);
     const syncInterval = setInterval(async () => {
       try {
         const st = await api.studentCheckExamState({
@@ -222,7 +238,7 @@ export function ExamEnginePage() {
       } catch {
         // ignore transient network check failures
       }
-    }, 8000);
+    }, pollDelayMs);
 
     return () => {
       clearInterval(secInterval);

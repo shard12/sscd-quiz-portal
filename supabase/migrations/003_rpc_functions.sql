@@ -419,8 +419,11 @@ BEGIN
 END;
 $$;
 
--- 5. Helper: Evaluate a single attempt and compute ranks
-CREATE OR REPLACE FUNCTION public.evaluate_attempt_internal(p_attempt_id UUID)
+-- 5. Helper: Evaluate a single attempt (without locking other students' rows)
+CREATE OR REPLACE FUNCTION public.evaluate_attempt_internal(
+  p_attempt_id UUID,
+  p_recompute_ranks BOOLEAN DEFAULT FALSE
+)
 RETURNS UUID
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -504,26 +507,28 @@ BEGIN
     evaluation_version = public.results.evaluation_version + 1
   RETURNING id INTO v_result_id;
 
-  -- Deterministic ranking: marks_obtained DESC, time_taken_seconds ASC, evaluated_at ASC
-  WITH ranked AS (
-    SELECT
-      r.id,
-      DENSE_RANK() OVER (
-        ORDER BY r.marks_obtained DESC, COALESCE(a.time_taken_seconds, 999999) ASC, a.submitted_at ASC
-      ) AS overall_rank,
-      DENSE_RANK() OVER (
-        PARTITION BY s.section_id
-        ORDER BY r.marks_obtained DESC, COALESCE(a.time_taken_seconds, 999999) ASC, a.submitted_at ASC
-      ) AS sec_rank
-    FROM public.results r
-    JOIN public.quiz_attempts a ON a.id = r.attempt_id
-    JOIN public.students s ON s.id = r.student_id
-    WHERE r.quiz_id = v_quiz.id
-  )
-  UPDATE public.results res
-  SET rank = ranked.overall_rank, section_rank = ranked.sec_rank
-  FROM ranked
-  WHERE res.id = ranked.id;
+  IF p_recompute_ranks THEN
+    -- Deterministic ranking: marks_obtained DESC, time_taken_seconds ASC, submitted_at ASC
+    WITH ranked AS (
+      SELECT
+        r.id,
+        DENSE_RANK() OVER (
+          ORDER BY r.marks_obtained DESC, COALESCE(a.time_taken_seconds, 999999) ASC, a.submitted_at ASC
+        ) AS overall_rank,
+        DENSE_RANK() OVER (
+          PARTITION BY s.section_id
+          ORDER BY r.marks_obtained DESC, COALESCE(a.time_taken_seconds, 999999) ASC, a.submitted_at ASC
+        ) AS sec_rank
+      FROM public.results r
+      JOIN public.quiz_attempts a ON a.id = r.attempt_id
+      JOIN public.students s ON s.id = r.student_id
+      WHERE r.quiz_id = v_quiz.id
+    )
+    UPDATE public.results res
+    SET rank = ranked.overall_rank, section_rank = ranked.sec_rank
+    FROM ranked
+    WHERE res.id = ranked.id;
+  END IF;
 
   RETURN v_result_id;
 END;
@@ -577,7 +582,7 @@ BEGIN
     time_taken_seconds = GREATEST(1, EXTRACT(EPOCH FROM (NOW() - started_at))::INTEGER)
   WHERE id = p_attempt_id;
 
-  v_result_id := public.evaluate_attempt_internal(p_attempt_id);
+  v_result_id := public.evaluate_attempt_internal(p_attempt_id, FALSE);
 
   RETURN jsonb_build_object(
     'ok', TRUE,
@@ -661,9 +666,30 @@ BEGIN
   FOR v_attempt IN
     SELECT id FROM public.quiz_attempts WHERE quiz_id = p_quiz_id AND status IN ('submitted', 'auto_submitted')
   LOOP
-    PERFORM public.evaluate_attempt_internal(v_attempt.id);
+    PERFORM public.evaluate_attempt_internal(v_attempt.id, FALSE);
     v_count := v_count + 1;
   END LOOP;
+
+  -- Compute deterministic ranks once in bulk for the whole quiz (no lock contention)
+  WITH ranked AS (
+    SELECT
+      r.id,
+      DENSE_RANK() OVER (
+        ORDER BY r.marks_obtained DESC, COALESCE(a.time_taken_seconds, 999999) ASC, a.submitted_at ASC
+      ) AS overall_rank,
+      DENSE_RANK() OVER (
+        PARTITION BY s.section_id
+        ORDER BY r.marks_obtained DESC, COALESCE(a.time_taken_seconds, 999999) ASC, a.submitted_at ASC
+      ) AS sec_rank
+    FROM public.results r
+    JOIN public.quiz_attempts a ON a.id = r.attempt_id
+    JOIN public.students s ON s.id = r.student_id
+    WHERE r.quiz_id = p_quiz_id
+  )
+  UPDATE public.results res
+  SET rank = ranked.overall_rank, section_rank = ranked.sec_rank
+  FROM ranked
+  WHERE res.id = ranked.id;
 
   UPDATE public.quizzes
   SET
@@ -869,7 +895,7 @@ END;
 $$;
 
 -- Strict Function Execution Grants
-REVOKE ALL ON FUNCTION public.evaluate_attempt_internal(UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.evaluate_attempt_internal(UUID, BOOLEAN) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.teacher_toggle_quiz_pause(UUID, BOOLEAN) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.teacher_toggle_quiz_pause(UUID, BOOLEAN) TO authenticated;
 REVOKE ALL ON FUNCTION public.teacher_evaluate_and_release_results(UUID, BOOLEAN, BOOLEAN, BOOLEAN) FROM PUBLIC, anon;
