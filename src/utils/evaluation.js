@@ -69,6 +69,16 @@ export function evaluateAttempt(quiz, questions, answers) {
   };
 }
 
+export function compareBestResult(a, b) {
+  const marksA = Number(a.marks_obtained ?? 0);
+  const marksB = Number(b.marks_obtained ?? 0);
+  if (marksB !== marksA) return marksB - marksA;
+  const timeA = a.time_taken_seconds ?? 999999;
+  const timeB = b.time_taken_seconds ?? 999999;
+  if (timeA !== timeB) return timeA - timeB;
+  return String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''));
+}
+
 /**
  * Deterministic ranking with tie handling:
  * Primary: marks_obtained DESC
@@ -77,13 +87,7 @@ export function evaluateAttempt(quiz, questions, answers) {
  * Equal marks & time receive identical rank (dense competition ranking).
  */
 export function assignDeterministicRanks(resultRows) {
-  const sorted = [...resultRows].sort((a, b) => {
-    if (b.marks_obtained !== a.marks_obtained) return b.marks_obtained - a.marks_obtained;
-    const timeA = a.time_taken_seconds ?? 999999;
-    const timeB = b.time_taken_seconds ?? 999999;
-    if (timeA !== timeB) return timeA - timeB;
-    return String(a.submitted_at || '').localeCompare(String(b.submitted_at || ''));
-  });
+  const sorted = [...resultRows].sort(compareBestResult);
 
   let currentRank = 0;
   let prevKey = null;
@@ -113,6 +117,44 @@ export function assignDeterministicRanks(resultRows) {
 }
 
 /**
+ * Select exactly ONE best result per student (highest marks_obtained,
+ * tie-broken by shortest time_taken_seconds then earliest submitted_at),
+ * attach total attempt_count for reference, and assign deterministic ranks.
+ * Original attempt/result records are never mutated or deleted.
+ */
+export function selectBestResultsPerStudent(resultRows = []) {
+  const byStudent = new Map();
+  const unkeyed = [];
+
+  for (const row of resultRows) {
+    const key = row.student_id || (row.usn && row.usn !== '—' ? `usn:${row.usn}` : null);
+    if (!key) {
+      unkeyed.push(row);
+      continue;
+    }
+    const existing = byStudent.get(key);
+    if (!existing) {
+      byStudent.set(key, { best: row, count: 1 });
+    } else {
+      existing.count += 1;
+      if (compareBestResult(row, existing.best) < 0) {
+        existing.best = row;
+      }
+    }
+  }
+
+  const deduped = [
+    ...[...byStudent.values()].map(({ best, count }) => ({
+      ...best,
+      attempt_count: Math.max(count, Number(best.attempt_count || 0)),
+    })),
+    ...unkeyed,
+  ];
+
+  return assignDeterministicRanks(deduped);
+}
+
+/**
  * Compute comprehensive quiz analytics for teacher dashboard & consolidated PDF.
  */
 export function computeQuizAnalytics({
@@ -126,6 +168,10 @@ export function computeQuizAnalytics({
   const totalRegistered = assignedStudents.length;
   const attemptedCount = submittedResults.length;
   const absentCount = Math.max(0, totalRegistered - attemptedCount);
+
+  const totalCorrect = submittedResults.reduce((acc, r) => acc + Number(r.correct_count || 0), 0);
+  const totalIncorrect = submittedResults.reduce((acc, r) => acc + Number(r.incorrect_count || 0), 0);
+  const totalUnanswered = submittedResults.reduce((acc, r) => acc + Number(r.unanswered_count || 0), 0);
 
   const marksList = submittedResults.map((r) => Number(r.marks_obtained)).sort((a, b) => a - b);
   const highestMarks = marksList.length ? marksList[marksList.length - 1] : 0;
@@ -212,10 +258,18 @@ export function computeQuizAnalytics({
     if (b) b.count += 1;
   }
 
-  // Question-wise accuracy
-  const submittedAttemptIds = new Set(
-    attempts.filter((a) => a.status === 'submitted' || a.status === 'auto_submitted').map((a) => a.id)
+  // Question-wise accuracy (use each student's best attempt when available)
+  const bestAttemptIds = new Set(
+    submittedResults.map((r) => r.attempt_id).filter(Boolean)
   );
+  const submittedAttemptIds =
+    bestAttemptIds.size > 0
+      ? bestAttemptIds
+      : new Set(
+          attempts
+            .filter((a) => a.status === 'submitted' || a.status === 'auto_submitted')
+            .map((a) => a.id)
+        );
   const questionStats = questions.map((q, idx) => {
     const correctIds = (q.options || []).filter((o) => o.is_correct).map((o) => o.id);
     const qAnswers = answers.filter(
@@ -253,6 +307,9 @@ export function computeQuizAnalytics({
     totalRegistered,
     attemptedCount,
     absentCount,
+    totalCorrect,
+    totalIncorrect,
+    totalUnanswered,
     passedCount,
     failedCount: Math.max(0, attemptedCount - passedCount),
     highestMarks,

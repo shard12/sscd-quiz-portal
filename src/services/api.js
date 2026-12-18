@@ -1,6 +1,11 @@
 import { supabase, isSupabaseConfigured, isSandboxAllowed } from '@/lib/supabase';
 import { generateId, generateAccessCode, normalizeUSN } from '@/lib/utils';
-import { evaluateAttempt, assignDeterministicRanks, arraysEqualSorted } from '@/utils/evaluation';
+import {
+  evaluateAttempt,
+  assignDeterministicRanks,
+  selectBestResultsPerStudent,
+  arraysEqualSorted,
+} from '@/utils/evaluation';
 import { createInitialSandboxData } from '@/services/seedData';
 
 const STORAGE_KEY = 'sscd_quiz_portal_sandbox_v1';
@@ -62,11 +67,14 @@ function recomputeQuizRanks(store, quizId) {
         submitted_at: att?.submitted_at || r.evaluated_at,
       };
     });
-  const ranked = assignDeterministicRanks(quizResults);
-  const rankMap = new Map(ranked.map((r) => [r.id, { rank: r.rank, section_rank: r.section_rank }]));
-  store.results = store.results.map((r) =>
-    rankMap.has(r.id) ? { ...r, ...rankMap.get(r.id) } : r
-  );
+  // Rank strictly on each student's best score; never delete/overwrite non-best attempts
+  const rankedBest = selectBestResultsPerStudent(quizResults);
+  const rankMap = new Map(rankedBest.map((r) => [r.id, { rank: r.rank, section_rank: r.section_rank }]));
+  store.results = store.results.map((r) => {
+    if (r.quiz_id !== quizId) return r;
+    if (rankMap.has(r.id)) return { ...r, ...rankMap.get(r.id) };
+    return { ...r, rank: null, section_rank: null };
+  });
 }
 
 /**
@@ -1361,7 +1369,7 @@ export const api = {
         answers = ansData || [];
       }
 
-      const enrichedResults = (results || []).map((r) => {
+      const rawEnrichedResults = (results || []).map((r) => {
         const stu = assignedStudents.find((s) => s.id === r.student_id) || {};
         const att = (attempts || []).find((a) => a.id === r.attempt_id);
         return {
@@ -1378,7 +1386,11 @@ export const api = {
         };
       });
 
-      const attemptedIds = new Set(enrichedResults.map((r) => r.student_id));
+      const enrichedResults = selectBestResultsPerStudent(rawEnrichedResults);
+      const attemptedIds = new Set([
+        ...enrichedResults.map((r) => r.student_id),
+        ...(attempts || []).map((a) => a.student_id),
+      ]);
       const absentStudents = assignedStudents.filter((s) => !s.archived_at && !attemptedIds.has(s.id));
 
       return {
@@ -1412,7 +1424,7 @@ export const api = {
     const attemptIds = new Set(attempts.map((a) => a.id));
     const answers = store.student_answers.filter((a) => attemptIds.has(a.attempt_id));
 
-    const results = store.results
+    const rawResults = store.results
       .filter((r) => r.quiz_id === quizId)
       .map((r) => {
         const stu = assignedStudents.find((s) => s.id === r.student_id) ||
@@ -1430,10 +1442,13 @@ export const api = {
           time_taken_seconds: att?.time_taken_seconds || 0,
           submitted_at: att?.submitted_at || r.evaluated_at,
         };
-      })
-      .sort((a, b) => (a.rank || 9999) - (b.rank || 9999));
+      });
 
-    const attemptedStudentIds = new Set(results.map((r) => r.student_id));
+    const results = selectBestResultsPerStudent(rawResults);
+    const attemptedStudentIds = new Set([
+      ...results.map((r) => r.student_id),
+      ...attempts.map((a) => a.student_id),
+    ]);
     const absentStudents = assignedStudents.filter((s) => !s.archived_at && !attemptedStudentIds.has(s.id));
 
     return {
@@ -1589,7 +1604,7 @@ export const api = {
         supabase.from('sections').select('id, code'),
         supabase.from('quizzes').select('id, status'),
         supabase.from('quiz_attempts').select('id, student_id, status'),
-        supabase.from('results').select('student_id, marks_obtained, percentage'),
+        supabase.from('results').select('quiz_id, student_id, marks_obtained, percentage'),
         supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(10),
       ]);
 
@@ -1598,7 +1613,16 @@ export const api = {
       const activeIds = new Set(stuList.map((s) => s.id));
       const qList = quizzes || [];
       const attList = (attempts || []).filter((a) => activeIds.has(a.student_id));
-      const resList = (results || []).filter((r) => activeIds.has(r.student_id));
+      const activeRawResults = (results || []).filter((r) => activeIds.has(r.student_id));
+      const bestByQuizStudent = new Map();
+      for (const r of activeRawResults) {
+        const key = `${r.quiz_id}|${r.student_id}`;
+        const prev = bestByQuizStudent.get(key);
+        if (!prev || Number(r.marks_obtained) > Number(prev.marks_obtained)) {
+          bestByQuizStudent.set(key, r);
+        }
+      }
+      const resList = [...bestByQuizStudent.values()];
 
       const submittedAttempts = attList.filter((a) => a.status === 'submitted' || a.status === 'auto_submitted');
       const pendingAttempts = attList.filter((a) => a.status === 'in_progress').length;
@@ -1656,7 +1680,16 @@ export const api = {
     const completedQuizzes = store.quizzes.filter((q) => q.status === 'completed').length;
 
     const activeAttempts = store.quiz_attempts.filter((a) => activeIds.has(a.student_id));
-    const activeResults = store.results.filter((r) => activeIds.has(r.student_id));
+    const activeRawResults = store.results.filter((r) => activeIds.has(r.student_id));
+    const bestByQuizStudent = new Map();
+    for (const r of activeRawResults) {
+      const key = `${r.quiz_id}|${r.student_id}`;
+      const prev = bestByQuizStudent.get(key);
+      if (!prev || Number(r.marks_obtained) > Number(prev.marks_obtained)) {
+        bestByQuizStudent.set(key, r);
+      }
+    }
+    const activeResults = [...bestByQuizStudent.values()];
     const submittedAttempts = activeAttempts.filter(
       (a) => a.status === 'submitted' || a.status === 'auto_submitted'
     );
@@ -2378,14 +2411,16 @@ export const api = {
     if (!quiz.leaderboard_visible || !quiz.results_released) {
       return { visible: false, entries: [] };
     }
-    const entries = store.results
+    const rawEntries = store.results
       .filter((r) => r.quiz_id === quizId && r.is_released)
       .map((r) => {
-        const stu = enrichStudent(store, store.students.find((s) => s.id === r.student_id) || {});
+        const rawStu = store.students.find((s) => s.id === r.student_id);
+        if (!rawStu || rawStu.archived_at) return null;
+        const stu = enrichStudent(store, rawStu);
         const att = store.quiz_attempts.find((a) => a.id === r.attempt_id);
         return {
-          rank: r.rank,
-          section_rank: r.section_rank,
+          student_id: r.student_id,
+          section_id: rawStu.section_id || 'default',
           student_name: stu.full_name,
           usn: stu.usn,
           section_name: stu.section_name,
@@ -2393,9 +2428,23 @@ export const api = {
           max_marks: r.max_marks,
           percentage: r.percentage,
           time_taken_seconds: att?.time_taken_seconds || 0,
+          submitted_at: att?.submitted_at || r.evaluated_at,
         };
       })
-      .sort((a, b) => (a.rank || 999) - (b.rank || 999));
+      .filter(Boolean);
+
+    const entries = selectBestResultsPerStudent(rawEntries).map((r) => ({
+      rank: r.rank,
+      section_rank: r.section_rank,
+      student_name: r.student_name,
+      usn: r.usn,
+      section_name: r.section_name,
+      marks_obtained: r.marks_obtained,
+      max_marks: r.max_marks,
+      percentage: r.percentage,
+      time_taken_seconds: r.time_taken_seconds,
+      attempt_count: r.attempt_count,
+    }));
 
     return { visible: true, quizTitle: quiz.title, entries };
   },

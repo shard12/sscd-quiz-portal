@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   evaluateAttempt,
   assignDeterministicRanks,
+  selectBestResultsPerStudent,
   computeQuizAnalytics,
 } from '@/utils/evaluation';
 
@@ -113,5 +114,98 @@ describe('Evaluation & Ranking Engine', () => {
     expect(analytics.highestMarks).toBe(8);
     expect(analytics.lowestMarks).toBe(2);
     expect(analytics.sectionStats).toHaveLength(2);
+  });
+
+  it('selects exactly ONE best score per student, recalculates ranks, and computes summary stats from best scores', () => {
+    const rawResults = [
+      {
+        id: 'r1_a1',
+        attempt_id: 'a1',
+        student_id: 's1',
+        section_id: 'secA',
+        section_name: 'CSE 5A',
+        marks_obtained: 3,
+        max_marks: 10,
+        percentage: 30,
+        correct_count: 3,
+        incorrect_count: 7,
+        unanswered_count: 0,
+        passed: false,
+        time_taken_seconds: 300,
+        submitted_at: '2026-12-01T10:05:00Z',
+      },
+      {
+        id: 'r1_a2',
+        attempt_id: 'a2',
+        student_id: 's1',
+        section_id: 'secA',
+        section_name: 'CSE 5A',
+        marks_obtained: 5,
+        max_marks: 10,
+        percentage: 50,
+        correct_count: 5,
+        incorrect_count: 5,
+        unanswered_count: 0,
+        passed: true,
+        time_taken_seconds: 320,
+        submitted_at: '2026-12-02T10:05:00Z',
+      },
+      {
+        id: 'r2_a1',
+        attempt_id: 'a3',
+        student_id: 's2',
+        section_id: 'secA',
+        section_name: 'CSE 5A',
+        marks_obtained: 4,
+        max_marks: 10,
+        percentage: 40,
+        correct_count: 4,
+        incorrect_count: 6,
+        unanswered_count: 0,
+        passed: true,
+        time_taken_seconds: 250,
+        submitted_at: '2026-12-01T10:04:00Z',
+      },
+    ];
+
+    const best = selectBestResultsPerStudent(rawResults);
+    expect(best).toHaveLength(2);
+
+    const s1 = best.find((r) => r.student_id === 's1');
+    const s2 = best.find((r) => r.student_id === 's2');
+    expect(s1.marks_obtained).toBe(5);
+    expect(s1.attempt_id).toBe('a2');
+    expect(s1.attempt_count).toBe(2);
+    expect(s1.rank).toBe(1);
+    expect(s2.marks_obtained).toBe(4);
+    expect(s2.rank).toBe(2);
+
+    const analytics = computeQuizAnalytics({
+      results: best,
+      assignedStudents: [
+        { id: 's1', section_name: 'CSE 5A' },
+        { id: 's2', section_name: 'CSE 5A' },
+        { id: 's3', section_name: 'CSE 5A' }, // never attempted -> absent
+      ],
+      questions: [],
+      attempts: [
+        { id: 'a1', student_id: 's1', status: 'submitted' },
+        { id: 'a2', student_id: 's1', status: 'submitted' },
+        { id: 'a3', student_id: 's2', status: 'submitted' },
+      ],
+      answers: [],
+    });
+
+    expect(analytics.totalRegistered).toBe(3);
+    expect(analytics.attemptedCount).toBe(2);
+    expect(analytics.absentCount).toBe(1);
+    expect(analytics.highestMarks).toBe(5);
+    expect(analytics.lowestMarks).toBe(4);
+    expect(analytics.averageMarks).toBe(4.5);
+    expect(analytics.medianMarks).toBe(4.5);
+    expect(analytics.passPercentage).toBe(100);
+    expect(analytics.totalCorrect).toBe(9);
+    expect(analytics.totalIncorrect).toBe(11);
+    expect(analytics.totalUnanswered).toBe(0);
   });
 });

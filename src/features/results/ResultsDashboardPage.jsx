@@ -24,7 +24,7 @@ import {
 import { api } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
-import { computeQuizAnalytics } from '@/utils/evaluation';
+import { computeQuizAnalytics, selectBestResultsPerStudent } from '@/utils/evaluation';
 import { exportResultsCSV, exportResultsExcel } from '@/utils/csvAndExcel';
 import { generateConsolidatedReportPDF, generateStudentResultPDF } from '@/utils/pdfExport';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
@@ -86,14 +86,20 @@ export function ResultsDashboardPage() {
     const minM = minMarks !== '' ? Number(minMarks) : -Infinity;
     const maxM = maxMarks !== '' ? Number(maxMarks) : Infinity;
 
-    const list = bundle.results.filter((r) => {
-      if (archiveFilter === 'active' && r.is_archived) return false;
-      if (archiveFilter === 'archived' && !r.is_archived) return false;
-      if (sectionFilter !== 'all' && r.section_id !== sectionFilter) return false;
-      if (classFilter !== 'all') {
-        const sec = sections.find((s) => s.id === r.section_id);
-        if (sec && sec.class_id !== classFilter) return false;
-      }
+    const bestScoped = selectBestResultsPerStudent(
+      bundle.results.filter((r) => {
+        if (archiveFilter === 'active' && r.is_archived) return false;
+        if (archiveFilter === 'archived' && !r.is_archived) return false;
+        if (sectionFilter !== 'all' && r.section_id !== sectionFilter) return false;
+        if (classFilter !== 'all') {
+          const sec = sections.find((s) => s.id === r.section_id);
+          if (sec && sec.class_id !== classFilter) return false;
+        }
+        return true;
+      })
+    );
+
+    const list = bestScoped.filter((r) => {
       if (passFilter === 'pass' && !r.passed) return false;
       if (passFilter === 'fail' && r.passed) return false;
       if (Number(r.marks_obtained) < minM || Number(r.marks_obtained) > maxM) return false;
@@ -147,7 +153,7 @@ export function ResultsDashboardPage() {
       attempts: bundle.attempts,
       answers: bundle.answers,
     });
-  }, [bundle, filteredResults, classFilter, sectionFilter]);
+  }, [bundle, filteredResults, archiveFilter, classFilter, sectionFilter]);
 
   const handleReleaseUpdate = async ({ releaseResults, releaseAnswerKey, leaderboardVisible }) => {
     if (!bundle?.quiz) return;
