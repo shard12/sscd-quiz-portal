@@ -1,0 +1,42 @@
+{
+  "title": "SSCD Internal Assessment Quiz - Module 1 & 2",
+  "subject": "SSCD",
+  "activity_title": "SSCD Quiz Activity",
+  "description": "Covers System Software fundamentals, SIC/SIC-XE architecture, two-pass assemblers, and macro processors.",
+  "duration_minutes": 30,
+  "passing_percentage": 40,
+  "negative_marking_enabled": false,
+  "questions": [
+    {
+      "question_type": "single_mcq",
+      "question_text": "What is the size of memory in the basic SIC (Simplified Instructional Computer) machine?",
+      "marks": 2,
+      "options": [
+        { "option_label": "A", "option_text": "32,768 bytes (32 KB)", "is_correct": true },
+        { "option_label": "B", "option_text": "65,536 bytes (64 KB)", "is_correct": false },
+        { "option_label": "C", "option_text": "1,048,576 bytes (1 MB)", "is_correct": false },
+        { "option_label": "D", "option_text": "16,384 bytes (16 KB)", "is_correct": false }
+      ]
+    },
+    {
+      "question_type": "single_mcq",
+      "question_text": "Which assembler directive tells the assembler to reserve a specified number of bytes for a data area?",
+      "marks": 2,
+      "options": [
+        { "option_label": "A", "option_text": "RESW", "is_correct": false },
+        { "option_label": "B", "option_text": "RESB", "is_correct": true },
+        { "option_label": "C", "option_text": "BYTE", "is_correct": false },
+        { "option_label": "D", "option_text": "WORD", "is_correct": false }
+      ]
+    },
+    {
+      "question_type": "true_false",
+      "question_text": "Forward references in assembly language are the primary reason a two-pass assembler is required.",
+      "marks": 1,
+      "options": [
+        { "option_label": "A", "option_text": "True", "is_correct": true },
+        { "option_label": "B", "option_text": "False", "is_correct": false }
+      ]
+    }
+  ]
+}

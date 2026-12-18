@@ -1,0 +1,80 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { ThemeProvider } from '@/contexts/ThemeContext';
+import { ToastProvider } from '@/contexts/ToastContext';
+import { AuthProvider, useAuth } from '@/contexts/AuthContext';
+import { AdminLayout } from '@/layouts/AdminLayout';
+import { StudentLayout } from '@/layouts/StudentLayout';
+import { PortalHomePage } from '@/pages/PortalHomePage';
+import { StaffLoginPage } from '@/pages/StaffLoginPage';
+import { AdminDashboardPage } from '@/features/admin/AdminDashboardPage';
+import { StudentsManagementPage } from '@/features/students/StudentsManagementPage';
+import { ClassesSectionsPage } from '@/features/admin/ClassesSectionsPage';
+import { TeacherAccountsPage } from '@/features/admin/TeacherAccountsPage';
+import { AnnouncementsPage } from '@/features/admin/AnnouncementsPage';
+import { SettingsPage, AuditLogsPage } from '@/features/admin/SettingsAndAuditPages';
+import { QuestionBankPage } from '@/features/questions/QuestionBankPage';
+import { QuizzesListPage } from '@/features/quizzes/QuizzesListPage';
+import { QuizWizardPage } from '@/features/quizzes/QuizWizardPage';
+import { LiveMonitoringPage } from '@/features/analytics/LiveMonitoringPage';
+import { ResultsDashboardPage } from '@/features/results/ResultsDashboardPage';
+import { StudentPortalPage } from '@/features/examinations/StudentPortalPage';
+import { ExamEnginePage } from '@/features/examinations/ExamEnginePage';
+
+function RequireStaff({ children }) {
+  const { user } = useAuth();
+  if (!user || (user.role !== 'admin' && user.role !== 'teacher')) {
+    return <Navigate to="/login" replace />;
+  }
+  return children;
+}
+
+export function App() {
+  return (
+    <ThemeProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/" element={<PortalHomePage />} />
+              <Route path="/login" element={<StaffLoginPage />} />
+
+              {/* Student Portal */}
+              <Route path="/student" element={<StudentLayout />}>
+                <Route index element={<StudentPortalPage />} />
+              </Route>
+              <Route path="/student/exam/:attemptId" element={<ExamEnginePage />} />
+
+              {/* Admin & Teacher Portal */}
+              <Route
+                path="/admin"
+                element={
+                  <RequireStaff>
+                    <AdminLayout />
+                  </RequireStaff>
+                }
+              >
+                <Route index element={<AdminDashboardPage />} />
+                <Route path="students" element={<StudentsManagementPage />} />
+                <Route path="classes" element={<ClassesSectionsPage />} />
+                <Route path="quizzes" element={<QuizzesListPage />} />
+                <Route path="quizzes/new" element={<QuizWizardPage />} />
+                <Route path="quizzes/:quizId/edit" element={<QuizWizardPage />} />
+                <Route path="question-bank" element={<QuestionBankPage />} />
+                <Route path="monitoring" element={<LiveMonitoringPage />} />
+                <Route path="results" element={<ResultsDashboardPage />} />
+                <Route path="announcements" element={<AnnouncementsPage />} />
+                <Route path="teachers" element={<TeacherAccountsPage />} />
+                <Route path="settings" element={<SettingsPage />} />
+                <Route path="audit-logs" element={<AuditLogsPage />} />
+              </Route>
+
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </BrowserRouter>
+        </AuthProvider>
+      </ToastProvider>
+    </ThemeProvider>
+  );
+}
+
+export default App;

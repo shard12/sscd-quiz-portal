@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="Sharnbasva University Logo Placeholder">
+  <defs>
+    <linearGradient id="navyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1b38"/>
+      <stop offset="100%" stop-color="#274685"/>
+    </linearGradient>
+  </defs>
+  <!-- Replace this file with the official Sharnbasva University logo asset -->
+  <circle cx="60" cy="60" r="56" fill="url(#navyGrad)" stroke="#c99316" stroke-width="3"/>
+  <circle cx="60" cy="60" r="48" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <rect x="28" y="34" width="64" height="40" rx="6" fill="#ffffff" fill-opacity="0.1" stroke="#ffffff" stroke-opacity="0.4"/>
+  <text x="60" y="55" text-anchor="middle" font-family="Georgia, serif" font-weight="700" font-size="22" fill="#ffffff" letter-spacing="2">SU</text>
+  <text x="60" y="69" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-weight="600" font-size="7" fill="#fdf2d6" letter-spacing="1.2">PLACEHOLDER</text>
+  <text x="60" y="92" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-weight="700" font-size="7.5" fill="#ffffff" letter-spacing="0.8">SHARNBASVA UNIV</text>
+</svg>
